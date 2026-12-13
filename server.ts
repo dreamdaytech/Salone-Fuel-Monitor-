@@ -12,6 +12,17 @@ import { getMessaging } from "firebase-admin/messaging";
 
 const CONFIG_FILE = path.join(process.cwd(), 'app-config.json');
 
+function monimeConfig() {
+  // Preserve existing deployments where SPACE_ID corrected a mis-cased ID.
+  const canonical = process.env.MONIME_SPACE_ID?.trim();
+  const legacy = process.env.SPACE_ID?.trim();
+  return {
+    apiKey: process.env.MONIME_API_KEY?.trim(),
+    spaceId: legacy && legacy !== canonical ? legacy : canonical,
+    siteUrl: (process.env.SITE_URL?.trim() || 'https://salonefuelmonitor.com').replace(/\/+$/, ''),
+  };
+}
+
 function getAppConfig() {
   if (fs.existsSync(CONFIG_FILE)) {
     try {
@@ -63,12 +74,10 @@ async function startServer() {
 
   // Debug endpoint — shows whether Monime env vars are configured (never exposes values)
   app.get("/api/monime/status", (req, res) => {
-    const apiKey = process.env.MONIME_API_KEY;
-    const spaceId = process.env.MONIME_SPACE_ID;
-    const siteUrl = process.env.SITE_URL || 'https://salonefuelmonitor.com';
-    res.json({
-      monimeApiKey: apiKey ? `set (${apiKey.length} chars, starts with ${apiKey.substring(0, 8)}...)` : 'MISSING',
-      monimeSpaceId: spaceId ? `set (starts with ${spaceId.substring(0, 8)}...)` : 'MISSING',
+    const { apiKey, spaceId, siteUrl } = monimeConfig();
+    res.set("Cache-Control", "no-store").json({
+      monimeApiKey: apiKey ? "set" : "MISSING",
+      monimeSpaceId: spaceId ? "set" : "MISSING",
       siteUrl,
       successUrl: `${siteUrl}/donate/success`,
       cancelUrl: `${siteUrl}/donate/cancel`,
@@ -342,11 +351,7 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid donation amount" });
       }
 
-      const MONIME_API_KEY = process.env.MONIME_API_KEY;
-      // Hostinger was forcing MONIME_SPACE_ID to uppercase, but the user successfully saved SPACE_ID with correct case.
-      // We also removed .toLowerCase() because it corrupts the base62 case-sensitive part of the token.
-      const MONIME_SPACE_ID = process.env.SPACE_ID || process.env.MONIME_SPACE_ID;
-      const SITE_URL = process.env.SITE_URL || 'https://salonefuelmonitor.com';
+      const { apiKey: MONIME_API_KEY, spaceId: MONIME_SPACE_ID, siteUrl: SITE_URL } = monimeConfig();
 
       if (!MONIME_API_KEY || !MONIME_SPACE_ID) {
         console.error("Monime API keys are missing in environment variables.");
@@ -383,12 +388,6 @@ async function startServer() {
         cancelUrl: `${SITE_URL}/donate/cancel`
       };
 
-      console.log("Monime payload:", JSON.stringify(monimePayload, null, 2));
-
-      // Add a 10-second timeout to the fetch request
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
       const response = await fetch("https://api.monime.io/v1/checkout-sessions", {
         method: "POST",
         headers: {
@@ -398,27 +397,14 @@ async function startServer() {
           "Idempotency-Key": idempotencyKey
         },
         body: JSON.stringify(monimePayload),
-        signal: controller.signal
+        signal: AbortSignal.timeout(10000)
       });
       
-      clearTimeout(timeoutId);
-
-      const data = await response.json();
-
       if (!response.ok) {
-        console.error("Monime API Error Response:", JSON.stringify(data, null, 2));
-        // Monime error bodies can be nested objects — extract a readable string
-        const monimeError =
-          (typeof data.message === 'string' && data.message) ||
-          (typeof data.error === 'string' && data.error) ||
-          (data.error && typeof data.error.message === 'string' && data.error.message) ||
-          (data.errors && Array.isArray(data.errors) && data.errors[0]?.message) ||
-          JSON.stringify(data);
-        return res.status(response.status).json({ error: monimeError || "Failed to create checkout session" });
+        console.error("Monime checkout failed with HTTP status", response.status);
+        return res.status(502).json({ error: "Failed to create checkout session" });
       }
-
-      // Log the successful response to capture the exact structure
-      console.log("Monime API Success Response:", JSON.stringify(data, null, 2));
+      const data = await response.json();
 
       // Per Monime API spec (caph-2025-08-23), the response structure is:
       // { success: true, result: { redirectUrl: "...", ... } }
@@ -430,14 +416,13 @@ async function startServer() {
         (data.data && data.data.redirectUrl);
 
       if (!checkoutUrl) {
-        console.error("No redirectUrl found in Monime response:", JSON.stringify(data, null, 2));
         throw new Error("Checkout URL not received from payment gateway");
       }
 
       res.json({ success: true, url: checkoutUrl });
-    } catch (error: any) {
-      console.error("Error creating Monime checkout:", error);
-      res.status(500).json({ error: error.message || "Failed to initialize payment gateway" });
+    } catch {
+      console.error("Could not initialize Monime checkout");
+      res.status(502).json({ error: "Failed to initialize payment gateway" });
     }
   });
 
