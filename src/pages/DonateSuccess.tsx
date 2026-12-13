@@ -34,7 +34,7 @@ export default function DonateSuccess() {
           </h2>
           
           <p className="text-lg text-gray-600 mb-8">
-            Your donation has been successfully processed. We truly appreciate your support in keeping Salone Fuel Monitor running and empowering citizens with real-time data.
+            Thank you for supporting Salone Fuel Monitor. Please keep your payment confirmation as your receipt. If you’ve already paid, you don’t need to donate again.
           </p>
         
           <div className="flex items-center justify-center mb-8 text-red-500">
@@ -45,7 +45,7 @@ export default function DonateSuccess() {
             to="/"
             className="inline-flex items-center justify-center w-full px-6 py-3 border border-transparent text-base font-medium rounded-xl text-white bg-gradient-to-r from-[#0072C6] to-[#005aa0] hover:from-[#005aa0] hover:to-[#004a80] transition-colors shadow-md shadow-blue-600/20"
           >
-            Return to Dashboard
+            Return to Salone Fuel Monitor
             <ArrowRight className="ml-2 -mr-1 w-5 h-5" />
           </Link>
         </motion.div>

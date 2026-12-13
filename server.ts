@@ -65,6 +65,14 @@ async function startServer() {
   const PORT = process.env.PORT || 3000;
 
   app.use(cors());
+  // Monime can submit a browser POST. Render the matching public GET page
+  // without replaying payment data or treating the return as proof of payment.
+  for (const path of ['/donate/success', '/donate/cancel']) {
+    app.post(path, (_req, res) => {
+      res.set('Cache-Control', 'no-store').redirect(303, path);
+    });
+  }
+
   app.use(express.json());
 
   // API routes FIRST

@@ -34,7 +34,7 @@ export default function DonateCancel() {
           </h2>
           
           <p className="text-lg text-gray-600 mb-8">
-            The donation process was cancelled or didn't complete successfully. No charges were made to your account.
+            If you received a payment confirmation, please don’t donate again. Otherwise, check your payment history before retrying.
           </p>
         
           <div className="flex flex-col gap-4">
