@@ -1,3 +1,5 @@
+import { runTransaction } from 'firebase/firestore';
+import { fuels, impliedRate, makeDraft, priceRecord, revision, type PriceDraft } from '../lib/regionalEntry';
 import React, { useState, useEffect } from 'react';
 import { db, collection, doc, setDoc, onSnapshot, serverTimestamp, query, orderBy, limit } from '../firebase';
 import {
@@ -6,16 +8,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  REGIONAL_COUNTRIES, RegionalCountry, FuelType, formatUSD, formatLocal
+  REGIONAL_COUNTRIES, formatUSD, formatLocal
 } from '../lib/regionalData';
-
-type AdminCountryEntry = RegionalCountry & {
-  petrolInput: string;
-  dieselInput: string;
-  keroseneInput: string;
-  exchangeRateInput: string;
-  isDirty: boolean;
-};
 
 // ─── CORS Proxy Chain ────────────────────────────────────────────────────────
 // Proxies tried in order until one succeeds
@@ -346,16 +340,9 @@ type ScrapeResult = {
 
 export default function AdminRegionalPrices() {
 
-  const [entries, setEntries] = useState<AdminCountryEntry[]>(() =>
-    REGIONAL_COUNTRIES.map(c => ({
-      ...c,
-      petrolInput: String(c.prices.petrol),
-      dieselInput: String(c.prices.diesel),
-      keroseneInput: String(c.prices.kerosene),
-      exchangeRateInput: String(c.exchangeRateToUSD),
-      isDirty: false,
-    }))
-  );
+  const [oldLeones, setOldLeones] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, PriceDraft>>({});
+  const [loaded, setLoaded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isScraping, setIsScraping] = useState(false);
   const [scrapeLog, setScrapeLog] = useState<string[]>([]);
@@ -424,22 +411,11 @@ export default function AdminRegionalPrices() {
       (snap) => {
         if (!snap.empty) {
           const data = snap.docs[0].data();
-          const petrol   = data.petrolPrice || null;
-          const diesel   = data.dieselPrice || null;
-          const kerosene = data.kerosenePrice || null;
+          const petrol   = Number(data.petrolPrice) || null;
+          const diesel   = Number(data.dieselPrice) || null;
+          const kerosene = Number(data.kerosenePrice) || null;
           if (petrol || diesel || kerosene) {
             setSlGovPrices({ petrol, diesel, kerosene });
-            setEntries(prev => prev.map(e => {
-              if (!e.isSierraLeone) return e;
-              return {
-                ...e,
-                prices:       { petrol: petrol ?? e.prices.petrol, diesel: diesel ?? e.prices.diesel, kerosene: kerosene ?? e.prices.kerosene },
-                petrolInput:   String(petrol   ?? e.prices.petrol),
-                dieselInput:   String(diesel   ?? e.prices.diesel),
-                keroseneInput: String(kerosene ?? e.prices.kerosene),
-                isDirty: false,
-              };
-            }));
           }
         }
       },
@@ -459,125 +435,78 @@ export default function AdminRegionalPrices() {
         });
         setSavedData(data);
 
-        // Merge saved data into entries — but NEVER overwrite Sierra Leone's
-        // fuel prices, which always come live from price_trends.
-        // We DO allow SL's saved exchange rate override to be loaded.
-        setEntries(prev => prev.map(e => {
-          const saved = data[e.id];
-          if (!saved) return e;
-          if (e.isSierraLeone) {
-            // Only apply exchange rate override for SL — fuel prices stay from price_trends
-            return {
-              ...e,
-              exchangeRateInput: String(saved.exchangeRateToUSD ?? e.exchangeRateToUSD),
-              isDirty: false,
-            };
-          }
-          return {
-            ...e,
-            prices: {
-              petrol: saved.petrol ?? e.prices.petrol,
-              diesel: saved.diesel ?? e.prices.diesel,
-              kerosene: saved.kerosene ?? e.prices.kerosene,
-            },
-            petrolInput: String(saved.petrol ?? e.prices.petrol),
-            dieselInput: String(saved.diesel ?? e.prices.diesel),
-            keroseneInput: String(saved.kerosene ?? e.prices.kerosene),
-            exchangeRateInput: String(saved.exchangeRateToUSD ?? e.exchangeRateToUSD),
-            isDirty: false,
-          };
-        }));
+        setLoaded(true);
       },
       (err) => console.warn('Could not load regional prices:', err)
     );
     return () => unsub();
   }, []);
 
-  const handleFieldChange = (id: string, field: keyof AdminCountryEntry, value: string) => {
-    setEntries(prev => prev.map(e =>
-      e.id === id ? { ...e, [field]: value, isDirty: true } : e
-    ));
-  };
+  const entries = REGIONAL_COUNTRIES.map(c => {
+    const base = makeDraft(c, savedData[c.id], slGovPrices);
+    return { ...c, base, draft: drafts[c.id] ?? base, isDirty: !!drafts[c.id] };
+  });
+  type Entry = typeof entries[number];
 
-  const handleSaveCountry = async (entry: AdminCountryEntry) => {
+  function update(entry: Entry, patch: Partial<PriceDraft>) {
+    setDrafts(prev => ({ ...prev, [entry.id]: { ...(prev[entry.id] ?? entry.base), ...patch } }));
+  }
+
+  function discard(ids: string[]) {
+    setDrafts(prev => {
+      const next = { ...prev };
+      ids.forEach(id => delete next[id]);
+      return next;
+    });
+    setEditingId(id => id && ids.includes(id) ? null : id);
+  }
+
+  async function save(rows: Entry[]) {
+    if (!loaded || !rows.length || isSaving) return;
     setIsSaving(true);
     try {
-      if (entry.isSierraLeone) {
-        // For SL, only save the exchange rate override — fuel prices come from price_trends
-        await setDoc(doc(db, 'regional_fuel_prices', entry.id), {
-          countryId: entry.id,
-          countryName: entry.name,
-          exchangeRateToUSD: parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD,
-          currencyCode: entry.currencyCode,
-          currencySymbol: entry.currencySymbol,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      } else {
-        await setDoc(doc(db, 'regional_fuel_prices', entry.id), {
-          countryId: entry.id,
-          countryName: entry.name,
-          petrol: parseFloat(entry.petrolInput) || 0,
-          diesel: parseFloat(entry.dieselInput) || 0,
-          kerosene: parseFloat(entry.keroseneInput) || 0,
-          exchangeRateToUSD: parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD,
-          currencyCode: entry.currencyCode,
-          currencySymbol: entry.currencySymbol,
-          updatedAt: serverTimestamp(),
+      const changes = rows.map(row => {
+        if (row.isSierraLeone && fuels.some(f => !slGovPrices?.[f] || row.base.local[f] !== row.draft.local[f]))
+          throw Error('Check Price Trends and reopen Sierra Leone before saving.');
+        try {
+          return { row, ref: doc(db, 'regional_fuel_prices', row.id), data: priceRecord(row, row.draft) };
+        } catch (error) {
+          throw Error(row.name + ' • ' + (error as Error).message);
+        }
+      });
+      await runTransaction(db, async tx => {
+        const snapshots = await Promise.all(changes.map(change => tx.get(change.ref)));
+        changes.forEach(({ row, ref, data }, i) => {
+          const current = snapshots[i].data();
+          if (revision(current) !== row.draft.revision || (row.draft.review && current?.manualLocked))
+            throw Error(row.name + ' changed. Cancel and review the latest entry.');
+          tx.set(ref, { ...data, updatedAt: serverTimestamp() },
+            { mergeFields: [...Object.keys(data), 'updatedAt'] });
         });
-      }
-      toast.success(`${entry.name} prices saved successfully`);
-      setEntries(prev => prev.map(e => e.id === entry.id ? { ...e, isDirty: false } : e));
-      setEditingId(null);
-    } catch (err) {
-      toast.error(`Failed to save ${entry.name} prices`);
-      console.error(err);
+      });
+      discard(rows.map(row => row.id));
+      toast.success('Regional prices saved');
+    } catch (error) {
+      toast.error((error as Error).message);
     } finally {
       setIsSaving(false);
     }
-  };
+  }
 
-
-  const handleSaveAll = async () => {
-    const dirtyEntries = entries.filter(e => e.isDirty);
-    if (dirtyEntries.length === 0) {
-      toast.info('No changes to save');
-      return;
+  function review(entry: Entry, result: ScrapeResult) {
+    if (entry.isDirty || entry.base.locked || entry.isSierraLeone) return;
+    const local = { ...entry.base.local };
+    const usd = { ...entry.base.usd };
+    for (const fuel of fuels) {
+      if (!result[fuel]) continue;
+      local[fuel] = String(result[fuel]);
+      if (local[fuel] !== entry.base.local[fuel]) usd[fuel] = '';
     }
-    setIsSaving(true);
-    try {
-      await Promise.all(dirtyEntries.map(entry =>
-        entry.isSierraLeone
-          // SL: only persist exchange rate override, not fuel prices
-          ? setDoc(doc(db, 'regional_fuel_prices', entry.id), {
-              countryId: entry.id,
-              countryName: entry.name,
-              exchangeRateToUSD: parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD,
-              currencyCode: entry.currencyCode,
-              currencySymbol: entry.currencySymbol,
-              updatedAt: serverTimestamp(),
-            }, { merge: true })
-          : setDoc(doc(db, 'regional_fuel_prices', entry.id), {
-              countryId: entry.id,
-              countryName: entry.name,
-              petrol: parseFloat(entry.petrolInput) || 0,
-              diesel: parseFloat(entry.dieselInput) || 0,
-              kerosene: parseFloat(entry.keroseneInput) || 0,
-              exchangeRateToUSD: parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD,
-              currencyCode: entry.currencyCode,
-              currencySymbol: entry.currencySymbol,
-              updatedAt: serverTimestamp(),
-            })
-      ));
-      toast.success(`${dirtyEntries.length} countries updated successfully`);
-      setEntries(prev => prev.map(e => ({ ...e, isDirty: false })));
-    } catch (err) {
-      toast.error('Failed to save some entries');
-      console.error(err);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
+    update(entry, { local, usd, source: result.source || '', date: '', review: true });
+    setEditingId(entry.id);
+    setActiveSubTab('manual');
+    requestAnimationFrame(() => document.getElementById('price-' + entry.id)?.scrollIntoView({block:'center'}));
+  }
 
   // ── Real Multi-Source Scrape Engine ─────────────────────────────────────
   const handleScrape = async () => {
@@ -614,6 +543,8 @@ export default function AdminRegionalPrices() {
       let bestSource = '';
 
       for (const source of country.sources) {
+        // A single extracted number cannot identify multiple fuel types.
+        if (source.fuelTypes.length !== 1) continue;
         addLog(`  -> Trying: ${source.label} (${source.url})`);
 
         const html = await fetchViaProxy(source.url);
@@ -633,6 +564,7 @@ export default function AdminRegionalPrices() {
           }
           if (source.fuelTypes.includes('diesel') && !dieselFound) {
             dieselFound = extracted.price;
+            bestSource ||= source.url;
           }
         } else {
           addLog(`  -> No parseable price found on ${source.label}.`);
@@ -642,39 +574,15 @@ export default function AdminRegionalPrices() {
       const hasAny = petrolFound !== undefined || dieselFound !== undefined;
 
       if (hasAny) {
-        // Estimate kerosene as ~85% of petrol price (common regional ratio)
-        const keroseneEst = petrolFound ? Math.round(petrolFound * 0.85) : undefined;
-
         results[country.id] = {
           petrol: petrolFound,
           diesel: dieselFound,
-          kerosene: keroseneEst,
           source: bestSource,
           status: (petrolFound && dieselFound) ? 'success' : 'partial',
         };
         setScrapeResults({ ...results });
 
-        // Auto-save to Firestore
-        const entry = entries.find(e => e.id === country.id);
-        if (entry) {
-          try {
-            await setDoc(doc(db, 'regional_fuel_prices', country.id), {
-              countryId: country.id,
-              countryName: country.name,
-              petrol: petrolFound ?? parseFloat(entry.petrolInput),
-              diesel: dieselFound ?? parseFloat(entry.dieselInput),
-              kerosene: keroseneEst ?? parseFloat(entry.keroseneInput),
-              exchangeRateToUSD: parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD,
-              currencyCode: entry.currencyCode,
-              currencySymbol: entry.currencySymbol,
-              scrapedFrom: bestSource,
-              updatedAt: serverTimestamp(),
-            });
-            addLog(`  -> Saved to database.`);
-          } catch (err) {
-            addLog(`  -> DB save failed: ${String(err)}`);
-          }
-        }
+        addLog('  -> Ready for manual review. No prices saved.');
       } else {
         results[country.id] = { status: 'failed' };
         setScrapeResults({ ...results });
@@ -687,14 +595,14 @@ export default function AdminRegionalPrices() {
     const succeeded = Object.values(results).filter(r => r.status === 'success' || r.status === 'partial').length;
     const failed    = Object.values(results).filter(r => r.status === 'failed').length;
 
-    addLog(`[${ new Date().toLocaleTimeString()}] === Scrape complete: ${succeeded} updated, ${failed} failed ===`);
+    addLog(`[${ new Date().toLocaleTimeString()}] === Scrape complete: ${succeeded} ready for review, ${failed} failed ===`);
     setLastScrapeTime(new Date());
     setIsScraping(false);
-    if (succeeded > 0) toast.success(`${succeeded} countries updated from web scrape`);
+    if (succeeded > 0) toast.success(`${succeeded} countries ready for review`);
     if (failed > 0) toast.warning(`${failed} countries need manual entry`);
   };
 
-  const dirtyCount = entries.filter(e => e.isDirty).length;
+  const dirtyCount = entries.filter(e => e.isDirty && !e.draft.review).length;
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -743,12 +651,12 @@ export default function AdminRegionalPrices() {
               )}
             </div>
             <button
-              onClick={handleSaveAll}
+              onClick={() => save(entries.filter(e => e.isDirty && !e.draft.review))}
               disabled={isSaving || dirtyCount === 0}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white text-sm font-bold rounded-xl hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors w-full sm:w-auto"
             >
               {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              Save All Changes
+              Save Manual Changes
             </button>
           </div>
 
@@ -853,7 +761,7 @@ export default function AdminRegionalPrices() {
             <Info className="w-4 h-4 shrink-0 mt-0.5" />
             <p>
               <strong>Sierra Leone</strong> prices are managed via the <em>Price Trends Management</em> tab and read automatically from the live database.
-              You can still override the exchange rate here.
+              Enter regional USD quotes or an exchange rate here. Official local prices stay unchanged.
             </p>
           </div>
 
@@ -861,9 +769,15 @@ export default function AdminRegionalPrices() {
             {entries.map(entry => {
               const isEditing = editingId === entry.id;
               const saved = savedData[entry.id];
+              const d = entry.draft;
+              const manual = d.mode === 'usd' && (!!saved || entry.isDirty || isEditing);
+              const rate = manual && (entry.isDirty || isEditing) ? impliedRate(d) : Number(d.rate);
+              const hasRate = Number.isFinite(rate) && rate > 0;
+              const mismatch = manual && hasRate && fuels.some(f => Number(d.usd[f]) > 0 &&
+                Math.abs(Number(d.local[f]) / Number(d.usd[f]) / rate - 1) > 0.02);
               return (
                 <div
-                  key={entry.id}
+                  key={entry.id} id={'price-' + entry.id}
                   className={`bg-white rounded-2xl border shadow-sm overflow-hidden transition-all ${
                     entry.isDirty ? 'border-amber-300' : 'border-gray-200'
                   } ${entry.isSierraLeone ? 'ring-2 ring-emerald-200' : ''}`}
@@ -875,7 +789,7 @@ export default function AdminRegionalPrices() {
                         <div className="flex items-center flex-wrap gap-2">
                           <p className="font-bold text-surface-900 text-sm">{entry.name}</p>
                           {entry.isSierraLeone && (
-                            <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">LIVE DATA</span>
+                            <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">{slGovPrices ? 'LIVE DATA' : 'WAITING FOR DATA'}</span>
                           )}
                           {entry.isDirty && (
                             <span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">UNSAVED</span>
@@ -885,14 +799,15 @@ export default function AdminRegionalPrices() {
                       </div>
                     </div>
                     <div className="flex items-center self-end sm:self-auto gap-2">
-                      {saved && !isEditing && (
+                      {saved && !isEditing && !entry.isDirty && (
                         <span className="text-xs text-gray-400 flex items-center gap-1">
                           <CheckCircle className="w-3 h-3 text-emerald-500" />
                           Saved
                         </span>
                       )}
                       <button
-                        onClick={() => setEditingId(isEditing ? null : entry.id)}
+                        disabled={isSaving || !loaded || (entry.isSierraLeone && !slGovPrices)}
+                        onClick={() => isEditing ? discard([entry.id]) : setEditingId(entry.id)}
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-gray-600 hover:bg-gray-100 border border-gray-200 transition-colors"
                       >
                         {isEditing ? <X className="w-3.5 h-3.5" /> : <Edit2 className="w-3.5 h-3.5" />}
@@ -900,63 +815,90 @@ export default function AdminRegionalPrices() {
                       </button>
                       {isEditing && (
                         <button
-                          onClick={() => handleSaveCountry(entry)}
-                          disabled={isSaving}
+                          onClick={() => save([entry])}
+                          disabled={isSaving || !entry.isDirty}
                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-primary text-white hover:bg-emerald-600 disabled:opacity-50 transition-colors"
                         >
-                          <Save className="w-3.5 h-3.5" /> Save
+                          <Save className="w-3.5 h-3.5" /> {d.review ? "Approve & save" : "Save"}
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Prices display / edit row */}
-                  <div className="px-4 pb-4">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {(['Petrol', 'Diesel', 'Kerosene'] as const).map(fuel => {
-                        const key = `${fuel.toLowerCase()}Input` as 'petrolInput' | 'dieselInput' | 'keroseneInput';
-                        const priceKey = fuel.toLowerCase() as FuelType;
-                        const usd = parseFloat(entry[key]) / (parseFloat(entry.exchangeRateInput) || entry.exchangeRateToUSD);
-                        return (
-                          <div key={fuel} className="bg-gray-50 rounded-xl p-3">
-                            <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">{fuel}</p>
-                            {isEditing && !entry.isSierraLeone ? (
-                              <input
-                                type="number"
-                                value={entry[key]}
-                                onChange={(e) => handleFieldChange(entry.id, key, e.target.value)}
-                                className="w-full text-sm font-bold bg-white border border-gray-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                                placeholder="0"
-                              />
-                            ) : (
-                              <p className="text-sm font-bold text-surface-900">
-                                {formatLocal(parseFloat(entry[key]) || entry.prices[priceKey], entry.currencySymbol)}
-                              </p>
-                            )}
-                            <p className="text-xs text-gray-400 mt-0.5">{formatUSD(usd)}</p>
-                          </div>
-                        );
+                  <fieldset disabled={isSaving} className="min-w-0 px-4 pb-4 text-xs">
+                    {isEditing && (
+                      <div className="mb-3 space-y-3">
+                        {d.review && <p className="rounded-lg bg-amber-50 p-3 text-amber-900">
+                          Verify the source, units and date before approval. Previous prices in {entry.currencyCode}/L
+                          {fuels.map(f => ' • ' + f + ' ' + entry.base.local[f])}. Bulk save excludes this review.
+                        </p>}
+                        <div className="flex flex-wrap items-center gap-3">
+                          <select aria-label="Pricing mode" className="rounded-lg border p-2 font-semibold"
+                            value={d.mode} onChange={e => update(entry, { mode: e.target.value as PriceDraft['mode'],
+                              locked: e.target.value === 'usd' || d.locked })}>
+                            <option value="usd">Manual USD prices</option>
+                            <option value="rate">Manual exchange rate</option>
+                          </select>
+                          {!entry.isSierraLeone && <label className="flex items-center gap-2">
+                            <input type="checkbox" checked={d.locked} onChange={e => update(entry, {locked:e.target.checked})}/>
+                            Lock against Auto Scrape
+                          </label>}
+                        </div>
+                        {!manual && <p>Type in a USD/L field to switch to manual USD prices. Grey amounts are calculated from the rate.</p>}
+                        {manual && <p>Enter USD per litre. Blank USD fields use the median implied rate.
+                          Changing the local price clears its paired USD quote.</p>}
+                        {entry.isSierraLeone && <label className="block text-gray-600">
+                          Convert old SLL per litre for comparison
+                          <input type="number" min="0" step="any" placeholder="40000" className="mx-2 w-24 rounded border p-1"
+                            value={oldLeones} onChange={e => setOldLeones(e.target.value)} />
+                          <output>{Number(oldLeones) > 0 ? 'NLe ' + (Number(oldLeones) / 1000).toFixed(3) : ''}</output>
+                        </label>}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {fuels.map(f => {
+                        const price = Number(d.local[f]);
+                        const usd = manual && d.usd[f] ? Number(d.usd[f]) : price / rate;
+                        return <div key={f} className="rounded-xl bg-gray-50 p-3">
+                          <p className="mb-1 font-bold uppercase text-gray-500">{f}</p>
+                          {isEditing && !entry.isSierraLeone ?
+                            <label>{entry.currencyCode}/L
+                              <input type="number" step="any" min="0" value={d.local[f]}
+                                className="w-full rounded border p-1 text-sm"
+                                onChange={e => update(entry, {local:{...d.local,[f]:e.target.value}, usd:{...d.usd,[f]:''}})} />
+                            </label> : <p className="text-sm font-bold">{d.local[f] ? formatLocal(price,entry.currencySymbol) : "—"}</p>}
+                          {isEditing ?
+                            <label className="mt-2 block">USD/L
+                              <input type="number" min="0" step="any" aria-label={f + ' USD per litre'}
+                                value={manual ? d.usd[f] : ''}
+                                placeholder={hasRate && price > 0 ? formatUSD(price/rate) : 'Enter USD'}
+                                className="w-full rounded border p-1 text-sm"
+                                onChange={e => update(entry,{mode:'usd',usd:{...d.usd,[f]:e.target.value},locked:true})}/>
+                            </label> :
+                            <p className="mt-1 text-gray-600">{Number.isFinite(usd) && usd > 0 ? formatUSD(usd) : '—'}
+                              {manual && d.usd[f] && ' • Manual'}</p>}
+                        </div>;
                       })}
-                      {/* Exchange Rate */}
-                      <div className="bg-blue-50 rounded-xl p-3">
-                        <p className="text-[10px] text-blue-500 font-bold uppercase tracking-wider mb-1">Rate (per $1)</p>
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            value={entry.exchangeRateInput}
-                            onChange={(e) => handleFieldChange(entry.id, 'exchangeRateInput', e.target.value)}
-                            className="w-full text-sm font-bold bg-white border border-blue-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:border-blue-400"
-                            placeholder="0"
-                          />
-                        ) : (
-                          <p className="text-sm font-bold text-blue-700">
-                            {parseFloat(entry.exchangeRateInput).toLocaleString()}
-                          </p>
-                        )}
-                        <p className="text-xs text-blue-400 mt-0.5">{entry.currencyCode}/USD</p>
+                      <div className="rounded-xl bg-blue-50 p-3 text-blue-800">
+                        <p className="mb-1 font-bold">{manual ? 'Implied rate' : 'Rate per $1'}</p>
+                        {isEditing && !manual ?
+                          <input aria-label="Rate per USD" className="w-full rounded border p-1" type="number" step="any"
+                            min="0" value={d.rate} onChange={e => update(entry,{rate:e.target.value})}/> :
+                          <strong>{hasRate ? rate.toLocaleString('en-US',{maximumFractionDigits:6}) : '—'}</strong>}
+                        <p>{entry.currencyCode}/USD</p>
                       </div>
                     </div>
-                  </div>
+                    {entry.isSierraLeone && saved?.pricingMode === 'usd' && fuels.some(f => saved.manualUSD?.[f] && saved.quotedLocal?.[f] !== Number(entry.base.local[f])) &&
+                      <p className="mt-2 text-amber-800">Official prices changed. Review the affected USD quotes. The saved rate applies until then.</p>}
+                    {mismatch && <p role="alert" className="mt-2 text-amber-800">Implied rates differ by over 2% from the median. Check units and dates.</p>}
+                    {isEditing && !entry.isSierraLeone && <p className="mt-2 text-gray-500">Use 0 for an unavailable local price. Verify that all prices are per litre.</p>}
+                    {isEditing && <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      <label>Source URL (public)<input type="url" className="block w-full rounded border p-2"
+                        value={d.source} onChange={e => update(entry,{source:e.target.value})}/></label>
+                      <label>Effective date<input type="date" className="block w-full rounded border p-2"
+                        value={d.date} onChange={e => update(entry,{date:e.target.value})}/></label>
+                    </div>}
+                  </fieldset>
                 </div>
               );
             })}
@@ -975,8 +917,7 @@ export default function AdminRegionalPrices() {
               <p className="text-blue-700">
                 Searches <strong>GlobalPetrolPrices.com</strong> and government fuel authority pages
                 for each country using a CORS proxy chain. Sierra Leone always reads from the live
-                Firebase database. Prices are auto-saved on success.
-                Kerosene is estimated at 85% of petrol when not directly available.
+                Firebase database. Review the results in Manual Entry before saving. Missing prices stay unchanged.
               </p>
             </div>
           </div>
@@ -1067,14 +1008,14 @@ export default function AdminRegionalPrices() {
                     result.status === 'pending'  ? 'bg-gray-100 text-gray-500' :
                                                    'bg-red-100 text-red-600';
                   const statusLabel =
-                    result.status === 'success' ? '✓ Updated' :
+                    result.status === 'success' ? 'Found' :
                     result.status === 'partial'  ? '~ Partial' :
                     result.status === 'skipped'  ? '⬡ Live DB' :
                     result.status === 'pending'  ? '… Scanning' :
                                                    '✗ Failed';
 
                   return (
-                    <div key={cfg.id} className="flex items-center justify-between px-4 py-3 gap-4">
+                    <div key={cfg.id} className="flex flex-wrap items-center justify-between px-4 py-3 gap-4">
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="text-xl shrink-0">{cfg.flag}</span>
                         <div className="min-w-0">
@@ -1097,7 +1038,13 @@ export default function AdminRegionalPrices() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {entry && (result.petrol || result.diesel) && (
+                          <button disabled={entry.isDirty || entry.base.locked || !loaded || isSaving}
+                            onClick={() => review(entry,result)} className="rounded border p-2 text-xs disabled:opacity-50">
+                            {entry.base.locked ? 'Locked' : entry.isDirty ? 'Draft open' : 'Review'}
+                          </button>
+                        )}
                         {/* Prices found */}
                         {(result.petrol || result.diesel) && entry && (
                           <div className="flex gap-2 text-xs font-mono">

@@ -24,6 +24,7 @@ export interface RegionalCountry {
   currencySymbol: string;
   exchangeRateToUSD: number; // how many local units = 1 USD
   prices: RegionalFuelPrices;
+  manualUSD?: Partial<RegionalFuelPrices>;
   lastUpdated: string; // ISO date string
   sourceUrl: string;   // reference URL for price data
   lat: number;         // map center latitude
@@ -224,6 +225,10 @@ export interface ComputedCountry extends RegionalCountry {
   rank: number; // ranked by selected fuel USD price (1 = cheapest)
 }
 
+function usdPrice(country: RegionalCountry, fuel: FuelType) {
+  return country.manualUSD?.[fuel] ?? toUSD(country.prices[fuel], country.exchangeRateToUSD);
+}
+
 /**
  * Enrich all countries with USD prices, diff vs SL, and ranking.
  * @param countries - array of regional countries (Sierra Leone's prices should be live)
@@ -236,13 +241,13 @@ export function computeRegionalData(
   const sl = countries.find(c => c.isSierraLeone);
 
   const enriched: ComputedCountry[] = countries.map(c => {
-    const petrolUSD = toUSD(c.prices.petrol, c.exchangeRateToUSD);
-    const dieselUSD = toUSD(c.prices.diesel, c.exchangeRateToUSD);
-    const keroseneUSD = toUSD(c.prices.kerosene, c.exchangeRateToUSD);
+    const petrolUSD = usdPrice(c, 'petrol');
+    const dieselUSD = usdPrice(c, 'diesel');
+    const keroseneUSD = usdPrice(c, 'kerosene');
 
-    const slPetrolUSD = sl ? toUSD(sl.prices.petrol, sl.exchangeRateToUSD) : 0;
-    const slDieselUSD = sl ? toUSD(sl.prices.diesel, sl.exchangeRateToUSD) : 0;
-    const slKeroseneUSD = sl ? toUSD(sl.prices.kerosene, sl.exchangeRateToUSD) : 0;
+    const slPetrolUSD = sl ? usdPrice(sl, 'petrol') : 0;
+    const slDieselUSD = sl ? usdPrice(sl, 'diesel') : 0;
+    const slKeroseneUSD = sl ? usdPrice(sl, 'kerosene') : 0;
 
     return {
       ...c,

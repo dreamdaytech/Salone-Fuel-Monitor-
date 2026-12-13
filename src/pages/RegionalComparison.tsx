@@ -1,3 +1,4 @@
+import { activeUSD } from '../lib/regionalEntry';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, doc, onSnapshot, collection, query, orderBy, limit } from '../firebase';
 import {
@@ -519,6 +520,7 @@ export default function RegionalComparison() {
   const [currency, setCurrency] = useState<CurrencyMode>('usd');
   const [sortField, setSortField] = useState<SortField>('rank');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
+  const [slDate, setSlDate] = useState('');
   const [slPrices, setSlPrices] = useState<Record<string, number> | null>(null);
   const [slLoading, setSlLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState(new Date());
@@ -775,10 +777,11 @@ export default function RegionalComparison() {
       (snap) => {
         if (!snap.empty) {
           const data = snap.docs[0].data();
+          setSlDate(data.effectiveDate || '');
           setSlPrices({
-            Petrol: data.petrolPrice || 0,
-            Diesel: data.dieselPrice || 0,
-            Kerosene: data.kerosenePrice || 0
+            Petrol: Number(data.petrolPrice) || 0,
+            Diesel: Number(data.dieselPrice) || 0,
+            Kerosene: Number(data.kerosenePrice) || 0
           });
         }
         setSlLoading(false);
@@ -829,40 +832,24 @@ export default function RegionalComparison() {
   // Merge live SL prices and saved regional prices into the countries list
   const countries = useMemo<RegionalCountry[]>(() => {
     return REGIONAL_COUNTRIES.map(c => {
-      if (c.isSierraLeone && slPrices) {
-        // Use admin-saved exchange rate for SL if available, otherwise fall back to static
-        const savedSL = regionalPrices['SL'];
-        const liveRate = savedSL?.exchangeRateToUSD ?? c.exchangeRateToUSD;
-        return {
-          ...c,
-          exchangeRateToUSD: liveRate,
-          prices: {
-            petrol: slPrices.Petrol || c.prices.petrol,
-            diesel: slPrices.Diesel || c.prices.diesel,
-            kerosene: slPrices.Kerosene || c.prices.kerosene,
-          },
-          lastUpdated: new Date().toISOString(),
-        };
-      }
-      
-      // Override with DB saved prices if they exist
       const saved = regionalPrices[c.id];
-      if (saved) {
-        return {
-          ...c,
-          prices: {
-            petrol: saved.petrol ?? c.prices.petrol,
-            diesel: saved.diesel ?? c.prices.diesel,
-            kerosene: saved.kerosene ?? c.prices.kerosene,
-          },
-          exchangeRateToUSD: saved.exchangeRateToUSD ?? c.exchangeRateToUSD,
-          lastUpdated: saved.updatedAt ? new Date(saved.updatedAt.toMillis()).toISOString() : c.lastUpdated,
-        };
-      }
-
-      return c;
+      const prices = c.isSierraLeone ? {
+        petrol: slPrices?.Petrol || c.prices.petrol,
+        diesel: slPrices?.Diesel || c.prices.diesel,
+        kerosene: slPrices?.Kerosene || c.prices.kerosene,
+      } : {
+        petrol: saved?.petrol ?? c.prices.petrol,
+        diesel: saved?.diesel ?? c.prices.diesel,
+        kerosene: saved?.kerosene ?? c.prices.kerosene,
+      };
+      return {
+        ...c, prices,
+        manualUSD: c.isSierraLeone && !slPrices ? undefined : activeUSD(saved, prices),
+        exchangeRateToUSD: saved?.exchangeRateToUSD ?? c.exchangeRateToUSD,
+        lastUpdated: (c.isSierraLeone && slDate) || saved?.priceEffectiveDate || saved?.updatedAt?.toDate?.().toISOString() || c.lastUpdated,
+      };
     });
-  }, [slPrices, regionalPrices]);
+  }, [slPrices, regionalPrices, slDate]);
 
   const computed = useMemo(() => computeRegionalData(countries, fuel), [countries, fuel]);
 
