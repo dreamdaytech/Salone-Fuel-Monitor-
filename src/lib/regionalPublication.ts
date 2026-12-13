@@ -77,6 +77,14 @@ export function rankPublicationRows(rows: readonly PublicationRow[], fuel: FuelT
   }).map((row,i) => ({row, rank: valid(row) ? i+1 : null}));
 }
 
+/** Chart values are the saved USD prices, not live conversion rates. */
+export function publicationChartData(rows: readonly PublicationRow[], fuel: FuelType = 'petrol') {
+  return rankPublicationRows(rows,fuel).map(({row,rank}) => ({
+    id:row.id, name:row.name, rank, quality:row.quality,
+    ...Object.fromEntries(fuels.map(f=>[f,row.quality!=='missing' && Number.isFinite(row.usd[f]) && row.usd[f]>0 ? row.usd[f] : null])) as Record<FuelType,number|null>
+  }));
+}
+
 export function publicationCsv(p: Publication, fuel: FuelType = 'petrol') {
   const cell = (v: unknown) => '"' + String(v??'').replace(/^[\s]*[=+@-]/,x=>"'"+x).replace(/"/g,'""') + '"';
   return [['Rank ('+fuel+' USD)','Country','Currency','Petrol local','Petrol USD','Diesel local','Diesel USD','Kerosene local','Kerosene USD','Effective date','Source','Data status'],...rankPublicationRows(p.rows,fuel).map(({row:r,rank})=>[rank??'N/A',r.name,r.currency,...fuels.flatMap(f=>[r.local[f]||'N/A',r.usd[f]||'N/A']),r.effectiveDate,r.source,r.quality])].map(r=>r.map(cell).join(',')).join('\r\n');

@@ -2,7 +2,7 @@ import { buildRegionalHistoryPdf } from '../src/utils/regionalHistoryPdf';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REGIONAL_COUNTRIES } from '../src/lib/regionalData';
-import { makeSnapshot, assertFresh, historySeries, validateCorrection, validDate, publicationCsv, rankPublicationRows, type Publication } from '../src/lib/regionalPublication';
+import { makeSnapshot, assertFresh, historySeries, validateCorrection, validDate, publicationCsv, rankPublicationRows, publicationChartData, type Publication } from '../src/lib/regionalPublication';
 const live={petrol:40,diesel:45,kerosene:42};
 test('snapshot preserves ten countries, official SL values, reference status and missing data',()=>{
   const rows=makeSnapshot({SL:{petrol:999,exchangeRateToUSD:20},GM:{petrol:99},BJ:{petrol:750,diesel:765,kerosene:0,exchangeRateToUSD:600}},live,'2026-12-07');
@@ -57,4 +57,18 @@ test('history ranks by selected archived USD price without modifying canonical r
   const csv=publicationCsv(pub,'diesel').split('\r\n');
   assert.ok(csv[0].includes('Rank (diesel USD)'));
   assert.ok(csv[1].startsWith('"1","Togo"'));
+});
+
+test('historical chart keeps selected rank order and represents unavailable prices as null',()=>{
+  const rows=makeSnapshot({SL:{exchangeRateToUSD:20},BJ:{petrol:750,diesel:1800,kerosene:0,exchangeRateToUSD:600},TG:{petrol:900,diesel:600,kerosene:0,exchangeRateToUSD:600}},live,'2026-12-07');
+  const chosen=rows.filter(r=>['SL','BJ','TG','ML','LR'].includes(r.id));
+  const original=JSON.stringify(chosen);
+  for (const fuel of ['petrol','diesel','kerosene'] as const) {
+    const chart=publicationChartData(chosen,fuel);
+    assert.deepEqual(chart.map(c=>[c.id,c.rank]),rankPublicationRows(chosen,fuel).map(c=>[c.row.id,c.rank]));
+    assert.equal(chart.find(c=>c.id==='ML')?.[fuel],null);
+    assert.equal(chart.find(c=>c.id==='BJ')?.kerosene,null);
+    assert.equal(chart.find(c=>c.id==='LR')?.quality,'reference');
+  }
+  assert.equal(JSON.stringify(chosen),original);
 });
