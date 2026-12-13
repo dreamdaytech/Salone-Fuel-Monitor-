@@ -30,28 +30,29 @@ test('legacy rate and mode switch clear direct quotes', () => {
   assert.equal(computeRegionalData([{...sl,prices:official,exchangeRateToUSD:23.05}])[0].petrolUSD,40/23.05);
 });
 
-test('all eight countries retain partial quotes, metadata and rank by selected fuel', () => {
+test('all ten countries retain partial quotes, metadata and rank by selected fuel', () => {
   const countries = REGIONAL_COUNTRIES.map((c,i) => {
-    const d = makeDraft(c,undefined,{...c.prices});
+    const local = c.prices.petrol > 0 ? c.prices : { petrol: 750, diesel: 765, kerosene: 1040 };
+    const d = makeDraft(c,undefined,{...local});
     if (!c.isSierraLeone) {
       assert.equal(d.local.kerosene,'');
       assert.throws(() => priceRecord(c,d));
-      for (const f of fuels) d.local[f] = String(c.prices[f]);
+      for (const f of fuels) d.local[f] = String(local[f]);
     }
     d.usd.petrol = String(i+1);
-    d.usd.diesel = String(8-i);
+    d.usd.diesel = String(REGIONAL_COUNTRIES.length-i);
     d.source = 'https://example.com/';
     d.date = '2020-01-01';
     d.locked = true;
     const saved = priceRecord(c,d);
-    assert.deepEqual(makeDraft(c,saved,{...c.prices}), {...d,rate:String(impliedRate(d)),revision:'"legacy"'});
-    return {...c, manualUSD:activeUSD(saved,c.prices), exchangeRateToUSD:saved.exchangeRateToUSD};
+    assert.deepEqual(makeDraft(c,saved,{...local}), {...d,rate:String(impliedRate(d)),revision:'"legacy"'});
+    return {...c, prices:local, manualUSD:activeUSD(saved,local), exchangeRateToUSD:saved.exchangeRateToUSD};
   });
-  assert.equal(countries.length,8);
+  assert.equal(countries.length,10);
   for (const fuel of fuels) {
     const result = computeRegionalData(countries,fuel);
     result.forEach((c,i) => {
-      if (fuel !== 'kerosene') assert.equal(c.rank,fuel === 'petrol' ? i+1 : 8-i);
+      if (fuel !== 'kerosene') assert.equal(c.rank,fuel === 'petrol' ? i+1 : countries.length-i);
       assert.equal(c.keroseneUSD,c.prices.kerosene/c.exchangeRateToUSD);
       if (c.isSierraLeone) assert.equal(c.petrolDiffPct,0);
     });
@@ -66,4 +67,18 @@ test('invalid prices, rates and URLs cannot publish', () => {
   }
   assert.throws(() => priceRecord(sl,{...d,usd:{...quote,diesel:'-1'}}));
   assert.throws(() => priceRecord(sl,{...d,usd:quote,source:'javascript:alert(1)'}));
+});
+
+test('new countries start unranked; Mali supports unavailable kerosene', () => {
+  assert.deepEqual(REGIONAL_COUNTRIES.map(c => c.id), ['SL','LR','GN','GH','NG','SN','CI','BJ','TG','ML']);
+  const mali = REGIONAL_COUNTRIES.find(c => c.id === 'ML')!;
+  assert.equal(computeRegionalData([mali,sl])[0].rank,0);
+  const draft = makeDraft(mali,undefined);
+  draft.local = {petrol:'875',diesel:'940',kerosene:'0'};
+  draft.usd = {petrol:'1.455',diesel:'1.563',kerosene:''};
+  const saved = priceRecord(mali,draft);
+  const prices = {petrol:saved.petrol!,diesel:saved.diesel!,kerosene:saved.kerosene!};
+  const approved = {...mali,prices,manualUSD:activeUSD(saved,prices),exchangeRateToUSD:saved.exchangeRateToUSD};
+  assert.equal(computeRegionalData([approved,sl],'kerosene')[0].rank,0);
+  assert.equal(computeRegionalData([approved,sl],'petrol')[0].petrolUSD,1.455);
 });

@@ -37,6 +37,7 @@ interface ScrapeSource {
 }
 
 interface CountryScrapeConfig {
+  useXofTable?: boolean;
   id: string;
   name: string;
   flag: string;
@@ -234,29 +235,16 @@ const COUNTRY_SCRAPE_CONFIGS: CountryScrapeConfig[] = [
     ],
   },
   {
-    id: 'GM',
-    name: 'The Gambia',
-    flag: '🇬🇲',
-    sources: [
-      {
-        label: 'GlobalPetrolPrices.com (Main)',
-        url: 'https://www.globalpetrolprices.com/Gambia/',
-        priceSelectors: ['.price_big', 'h2.price', '.hero-price', '.price'],
-        fuelTypes: ['petrol', 'diesel', 'kerosene'],
-      },
-      {
-        label: 'GlobalPetrolPrices.com (Petrol)',
-        url: 'https://www.globalpetrolprices.com/Gambia/gasoline_prices/',
-        priceSelectors: ['.price_big', 'h2.price', '.hero-price', '.price'],
-        fuelTypes: ['petrol'],
-      },
-      {
-        label: 'GlobalPetrolPrices.com (Diesel)',
-        url: 'https://www.globalpetrolprices.com/Gambia/diesel_prices/',
-        priceSelectors: ['.price_big', 'h2.price', '.hero-price', '.price'],
-        fuelTypes: ['diesel'],
-      },
-    ],
+    id: 'BJ', name: 'Benin', flag: '🇧🇯', useXofTable: true,
+    sources: [{ label: 'GlobalPetrolPrices.com (Main)', url: 'https://www.globalpetrolprices.com/Benin/', priceSelectors: [], fuelTypes: ['petrol','diesel','kerosene'] }],
+  },
+  {
+    id: 'TG', name: 'Togo', flag: '🇹🇬', useXofTable: true,
+    sources: [{ label: 'GlobalPetrolPrices.com (Main)', url: 'https://www.globalpetrolprices.com/Togo/', priceSelectors: [], fuelTypes: ['petrol','diesel','kerosene'] }],
+  },
+  {
+    id: 'ML', name: 'Mali', flag: '🇲🇱', useXofTable: true,
+    sources: [{ label: 'GlobalPetrolPrices.com (Main)', url: 'https://www.globalpetrolprices.com/Mali/', priceSelectors: [], fuelTypes: ['petrol','diesel','kerosene'] }],
   },
 ];
 
@@ -330,7 +318,42 @@ function extractPrice(html: string, selectors: string[]): { price: number; rawTe
   return null;
 }
 
+// Accept only explicitly labelled XOF/USD per-litre rows; never guess a price.
+function extractXofTable(html: string, countryName: string): ScrapeResult | null {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (!doc.querySelector('h1')?.textContent?.trim().toLowerCase().startsWith(countryName.toLowerCase() + ' ')) return null;
+  const labels = { 'gasoline prices': 'petrol', 'diesel prices': 'diesel', 'kerosene prices': 'kerosene' } as const;
+  const parse = (value: string) => {
+    const s = value.trim().replace(/[\s,]/g, '');
+    return /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : NaN;
+  };
+  for (const table of Array.from(doc.querySelectorAll('table'))) {
+    const rows = Array.from(table.rows).map(row => Array.from(row.cells).map(cell => cell.textContent?.trim() ?? ''));
+    const header = rows.findIndex(row => row.length === 4 && /fuels, price per liter/i.test(row[0]) && row[1] === 'Date' && row[2] === 'XOF' && row[3] === 'USD');
+    if (header < 0) continue;
+    const result: ScrapeResult = { status: 'partial', usd: {} };
+    for (const row of rows.slice(header + 1)) {
+      const fuel = labels[row[0]?.toLowerCase() as keyof typeof labels];
+      if (!fuel || row.length !== 4) continue;
+      const parts = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(row[1]);
+      const local = parse(row[2]), usd = parse(row[3]);
+      if (!parts || !Number.isFinite(local) || !Number.isFinite(usd) || local <= 0 || usd <= 0) continue;
+      const date = parts[3] + '-' + parts[2] + '-' + parts[1];
+      if (date > new Date().toISOString().slice(0,10) || (result.date && result.date !== date)) return null;
+      result.date = date;
+      result[fuel] = local;
+      result.usd![fuel] = usd;
+    }
+    if (fuels.some(f => result[f])) {
+      result.status = fuels.every(f => result[f]) ? 'success' : 'partial';
+      return result;
+    }
+  }
+  return null;
+}
 type ScrapeResult = {
+  usd?: Partial<Record<(typeof fuels)[number], number>>;
+  date?: string;
   petrol?: number;
   diesel?: number;
   kerosene?: number;
@@ -498,11 +521,15 @@ export default function AdminRegionalPrices() {
     const local = { ...entry.base.local };
     const usd = { ...entry.base.usd };
     for (const fuel of fuels) {
-      if (!result[fuel]) continue;
+      if (!result[fuel]) {
+        if (result.usd && !local[fuel]) local[fuel] = '0';
+        continue;
+      }
       local[fuel] = String(result[fuel]);
-      if (local[fuel] !== entry.base.local[fuel]) usd[fuel] = '';
+      if (result.usd?.[fuel]) usd[fuel] = String(result.usd[fuel]);
+      else if (local[fuel] !== entry.base.local[fuel]) usd[fuel] = '';
     }
-    update(entry, { local, usd, source: result.source || '', date: '', review: true });
+    update(entry, { local, usd, ...(result.usd ? { mode: 'usd' as const, locked: true } : {}), source: result.source || '', date: result.date || '', review: true });
     setEditingId(entry.id);
     setActiveSubTab('manual');
     requestAnimationFrame(() => document.getElementById('price-' + entry.id)?.scrollIntoView({block:'center'}));
@@ -538,6 +565,15 @@ export default function AdminRegionalPrices() {
       results[country.id] = { status: 'pending' };
       setScrapeResults({ ...results });
 
+      if (country.useXofTable) {
+        const source = country.sources[0];
+        const html = await fetchViaProxy(source.url);
+        const found = html ? extractXofTable(html, country.name) : null;
+        results[country.id] = found ? { ...found, source: source.url } : { status: 'failed' };
+        setScrapeResults({ ...results });
+        addLog(found ? '  -> Dated XOF/USD quotes ready for review. No prices saved.' : '  -> No verified table found. Use manual entry.');
+        continue;
+      }
       let petrolFound: number | undefined;
       let dieselFound: number | undefined;
       let bestSource = '';
@@ -796,6 +832,7 @@ export default function AdminRegionalPrices() {
                           )}
                         </div>
                         <p className="text-xs text-gray-400">{entry.currencyCode} ({entry.currencySymbol})</p>
+                        {['BJ','TG','ML'].includes(entry.id) && <a href={entry.sourceUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 hover:underline">Price source</a>}
                       </div>
                     </div>
                     <div className="flex items-center self-end sm:self-auto gap-2">
@@ -937,6 +974,7 @@ export default function AdminRegionalPrices() {
                   <li><a href="https://www.globalpetrolprices.com/Senegal/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">Senegal</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Liberia/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">Liberia</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Guinea/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">Guinea</a></li>
+                  {COUNTRY_SCRAPE_CONFIGS.filter(c => c.useXofTable).map(c => <li key={c.id}><a href={c.sources[0].url + ''} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{c.name}</a></li>)}
                   <li><a href="https://www.globalpetrolprices.com/Ivory-Coast/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">Ivory-Coast</a></li>
                 </ul>
               </div>
@@ -951,6 +989,7 @@ export default function AdminRegionalPrices() {
                   <li><a href="https://www.globalpetrolprices.com/Senegal/gasoline_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Senegal/gasoline_prices/</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Liberia/gasoline_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Liberia/gasoline_prices/</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Guinea/gasoline_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Guinea/gasoline_prices/</a></li>
+                  {COUNTRY_SCRAPE_CONFIGS.filter(c => c.useXofTable).map(c => <li key={c.id}><a href={c.sources[0].url + 'gasoline_prices/'} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{c.name}/gasoline_prices/</a></li>)}
                   <li><a href="https://www.globalpetrolprices.com/Nigeria/gasoline_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Nigeria/gasoline_prices/</a></li>
                 </ol>
               </div>
@@ -966,6 +1005,7 @@ export default function AdminRegionalPrices() {
                   <li><a href="https://www.globalpetrolprices.com/Senegal/diesel_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Senegal/diesel_prices/</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Liberia/diesel_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Liberia/diesel_prices/</a></li>
                   <li><a href="https://www.globalpetrolprices.com/Guinea/diesel_prices/" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline inline">Guinea/diesel_prices/</a></li>
+                  {COUNTRY_SCRAPE_CONFIGS.filter(c => c.useXofTable).map(c => <li key={c.id}><a href={c.sources[0].url + 'diesel_prices/'} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{c.name}/diesel_prices/</a></li>)}
                 </ol>
               </div>
 
@@ -1039,14 +1079,14 @@ export default function AdminRegionalPrices() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3">
-                        {entry && (result.petrol || result.diesel) && (
+                        {entry && (result.petrol || result.diesel || result.kerosene) && (
                           <button disabled={entry.isDirty || entry.base.locked || !loaded || isSaving}
                             onClick={() => review(entry,result)} className="rounded border p-2 text-xs disabled:opacity-50">
                             {entry.base.locked ? 'Locked' : entry.isDirty ? 'Draft open' : 'Review'}
                           </button>
                         )}
                         {/* Prices found */}
-                        {(result.petrol || result.diesel) && entry && (
+                        {(result.petrol || result.diesel || result.kerosene) && entry && (
                           <div className="flex gap-2 text-xs font-mono">
                             {result.petrol && (
                               <span className="bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-lg font-bold">

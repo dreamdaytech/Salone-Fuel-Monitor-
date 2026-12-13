@@ -50,6 +50,7 @@ function DiffBadge({ pct, isBase }: { pct: number; isBase: boolean }) {
       </span>
     );
   }
+  if (!Number.isFinite(pct)) return <span className="text-xs text-gray-400">N/A</span>;
   const abs = Math.abs(pct);
   const cheaper = pct < 0;
   return (
@@ -110,10 +111,10 @@ function TableView({
             return (
               <tr key={c.id} className={`transition-colors hover:bg-emerald-50/40 ${c.isSierraLeone ? 'bg-emerald-50/60' : ''}`}>
                 <td className="px-4 py-3.5">
-                  {c.rank <= 3 ? (
+                  {c.rank > 0 && c.rank <= 3 ? (
                     <span className="text-3xl">{getRankMedal(c.rank)}</span>
                   ) : (
-                    <span className="text-lg font-bold text-surface-900">#{c.rank}</span>
+                    <span className="text-lg font-bold text-surface-900">{c.rank ? `#${c.rank}` : '—'}</span>
                   )}
                 </td>
                 <td className="px-4 py-3.5">
@@ -234,13 +235,13 @@ function CardView({
             className={`bg-gradient-to-br ${colors.bg} rounded-2xl p-5 text-white shadow-lg relative overflow-hidden transition-all duration-200 hover:shadow-xl hover:-translate-y-0.5 ${
               c.isSierraLeone ? 'ring-2 ring-white/50' : ''
             } ${
-              c.rank <= 3 ? 'ring-2 ring-white/30 shadow-2xl' : ''
+              c.rank > 0 && c.rank <= 3 ? 'ring-2 ring-white/30 shadow-2xl' : ''
             }`}
           >
             {/* Background decoration */}
             <div className="absolute -right-4 -top-4 w-24 h-24 rounded-full bg-white/5" />
             <div className="absolute -right-2 bottom-2 w-16 h-16 rounded-full bg-white/5" />
-            {c.rank <= 3 && (
+            {c.rank > 0 && c.rank <= 3 && (
               <div className="absolute -left-6 -bottom-6 w-32 h-32 rounded-full bg-white/5" />
             )}
 
@@ -255,19 +256,19 @@ function CardView({
                   )}
                 </div>
                 <div className="text-right">
-                  <span className={c.rank <= 3 ? 'text-4xl' : 'text-2xl'}>{getRankMedal(c.rank)}</span>
+                  <span className={c.rank > 0 && c.rank <= 3 ? 'text-4xl' : 'text-2xl'}>{getRankMedal(c.rank)}</span>
                 </div>
               </div>
 
               {/* Primary fuel price */}
               <div className="mb-4">
                 <p className={`font-black tracking-tight leading-none ${
-                  c.rank <= 3 ? 'text-5xl sm:text-6xl drop-shadow-lg' : 'text-3xl'
+                  c.rank > 0 && c.rank <= 3 ? 'text-5xl sm:text-6xl drop-shadow-lg' : 'text-3xl'
                 }`}>
                   {currency === 'usd' ? formatUSD(fuelUSD) : formatLocal(fuelLocal, c.currencySymbol)}
                 </p>
                 <p className={`text-white/70 mt-2 ${
-                  c.rank <= 3 ? 'text-sm font-semibold' : 'text-xs'
+                  c.rank > 0 && c.rank <= 3 ? 'text-sm font-semibold' : 'text-xs'
                 }`}>
                   {currency === 'usd' ? formatLocal(fuelLocal, c.currencySymbol) : formatUSD(fuelUSD)} • {fuel.toUpperCase()}
                 </p>
@@ -284,7 +285,7 @@ function CardView({
                     }`}>
                       <p className="text-[9px] text-white/70 font-bold uppercase tracking-wider">{ft.label}</p>
                       <p className={`font-bold text-white ${
-                        c.rank <= 3 && fuel === ft.id ? 'text-sm' : 'text-xs'
+                        c.rank > 0 && c.rank <= 3 && fuel === ft.id ? 'text-sm' : 'text-xs'
                       }`}>
                         {currency === 'usd' ? formatUSD(usdVal) : formatLocal(localVal, c.currencySymbol)}
                       </p>
@@ -303,11 +304,11 @@ function CardView({
                     {!c.isSierraLeone && (
                       diffPct < 0 ? <ArrowDown className="w-3 h-3" /> : diffPct > 0 ? <ArrowUp className="w-3 h-3" /> : <Minus className="w-3 h-3" />
                     )}
-                    {c.isSierraLeone ? 'Base' : `${Math.abs(diffPct).toFixed(1)}% vs SL`}
+                    {!Number.isFinite(diffPct) ? 'N/A' : c.isSierraLeone ? 'Base' : `${Math.abs(diffPct).toFixed(1)}% vs SL`}
                   </span>
                 </div>
                 <p className="text-[10px] text-white/50">
-                  {new Date(c.lastUpdated).toLocaleDateString()}
+                  {c.lastUpdated ? new Date(c.lastUpdated).toLocaleDateString() : 'Pending'}
                 </p>
               </div>
             </div>
@@ -325,8 +326,8 @@ function MapView({ data, fuel, currency }: { data: ComputedCountry[]; fuel: Fuel
   return (
     <div className="rounded-2xl overflow-hidden border border-gray-200 shadow-sm" style={{ height: 520 }}>
       <MapContainer
-        center={[9.0, -10.5]}
-        zoom={5}
+        center={[11.0, -4.0]}
+        zoom={4}
         style={{ height: '100%', width: '100%' }}
         scrollWheelZoom={false}
       >
@@ -340,7 +341,7 @@ function MapView({ data, fuel, currency }: { data: ComputedCountry[]; fuel: Fuel
           const fuelLocal = fuel === 'petrol' ? c.prices.petrol : fuel === 'diesel' ? c.prices.diesel : c.prices.kerosene;
 
           // Color: green if cheaper/same, red if more expensive vs SL
-          const color = c.isSierraLeone
+          const color = !Number.isFinite(diffPct) ? '#94a3b8' : c.isSierraLeone
             ? '#10B981'
             : diffPct < -3 ? '#22c55e'
             : diffPct > 3  ? '#ef4444'
@@ -400,13 +401,13 @@ function MapView({ data, fuel, currency }: { data: ComputedCountry[]; fuel: Fuel
 // ─── Bar Chart View ───────────────────────────────────────────────
 function BarChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType }) {
   const chartData = [...data]
-    .sort((a, b) => a.rank - b.rank)
+    .sort((a, b) => (a.rank || Infinity) - (b.rank || Infinity))
     .map(c => ({
       name: c.flag + ' ' + c.name.split(' ')[0],
       fullName: c.name,
-      petrol: parseFloat(c.petrolUSD.toFixed(3)),
-      diesel: parseFloat(c.dieselUSD.toFixed(3)),
-      kerosene: parseFloat(c.keroseneUSD.toFixed(3)),
+      petrol: c.petrolUSD > 0 ? parseFloat(c.petrolUSD.toFixed(3)) : null,
+      diesel: c.dieselUSD > 0 ? parseFloat(c.dieselUSD.toFixed(3)) : null,
+      kerosene: c.keroseneUSD > 0 ? parseFloat(c.keroseneUSD.toFixed(3)) : null,
       isSL: c.isSierraLeone,
     }));
 
@@ -541,6 +542,7 @@ export default function RegionalComparison() {
 
   // ── Safe local price formatter for PDF (replaces ₦ ₵ etc. with ISO code)
   const safePdfPrice = (val: number, country: ComputedCountry): string => {
+    if (!Number.isFinite(val) || val <= 0) return 'N/A';
     const formatted = val >= 1000
       ? `${country.currencyCode} ${val.toLocaleString()}`
       : `${country.currencyCode} ${val.toFixed(2)}`;
@@ -596,7 +598,7 @@ export default function RegionalComparison() {
         `Fuel Type: ${fuelLabel}`,
         `Currency Display: ${currencyLabel}`,
         `View Mode: ${viewLabel}`,
-        `Countries Compared: 8 (West Africa)`,
+        `Countries Covered: ${computed.length} (West Africa); Ranked: ${computed.filter(c => c.rank > 0).length}`,
       ];
       filters.forEach(f => {
         pdf.text(`- ${f}`, margin + 2, currentY);
@@ -673,14 +675,14 @@ export default function RegionalComparison() {
 
       // Build rows — all text sanitised for Helvetica (no emoji, no non-Latin-1)
       const tableData = [...computed]
-        .sort((a, b) => a.rank - b.rank)
+        .sort((a, b) => (a.rank || Infinity) - (b.rank || Infinity))
         .map(c => {
           const fuelUSD   = fuel === 'petrol' ? c.petrolUSD   : fuel === 'diesel' ? c.dieselUSD   : c.keroseneUSD;
           const fuelLocal = fuel === 'petrol' ? c.prices.petrol : fuel === 'diesel' ? c.prices.diesel : c.prices.kerosene;
           const diffPct   = fuel === 'petrol' ? c.petrolDiffPct : fuel === 'diesel' ? c.dieselDiffPct : c.keroseneDiffPct;
-          const diffStr   = c.isSierraLeone ? 'Base' : `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}%`;
+          const diffStr   = !Number.isFinite(diffPct) ? 'N/A' : c.isSierraLeone ? 'Base' : `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}%`;
           // Rank: plain #N instead of emoji medals
-          const rankText  = c.rank <= 3 ? `#${c.rank} ${['1st','2nd','3rd'][c.rank-1]}` : `#${c.rank}`;
+          const rankText  = !c.rank ? 'N/A' : c.rank <= 3 ? `#${c.rank} ${['1st','2nd','3rd'][c.rank-1]}` : `#${c.rank}`;
           // Country: name only, no emoji flag
           const countryText = safePdfText(c.name);
           // Currency: ISO code only (no special symbols like ₦ ₵)
@@ -695,7 +697,7 @@ export default function RegionalComparison() {
             formatUSD(fuelUSD),
             safePdfPrice(fuelLocal, c),
             diffStr,
-            new Date(c.lastUpdated).toLocaleDateString(),
+            c.lastUpdated ? new Date(c.lastUpdated).toLocaleDateString() : 'Pending',
           ];
         });
 
@@ -867,6 +869,8 @@ export default function RegionalComparison() {
         av = fuel === 'petrol' ? a.petrolDiffPct : fuel === 'diesel' ? a.dieselDiffPct : a.keroseneDiffPct;
         bv = fuel === 'petrol' ? b.petrolDiffPct : fuel === 'diesel' ? b.dieselDiffPct : b.keroseneDiffPct;
       }
+      const missing = (v: number) => !Number.isFinite(v) || (sortField !== 'diff' && v <= 0);
+      if (missing(av) || missing(bv)) return Number(missing(av)) - Number(missing(bv));
       return sortDir === 'asc' ? av - bv : bv - av;
     });
     return arr;
@@ -903,7 +907,7 @@ export default function RegionalComparison() {
             </div>
           </div>
           <p className="text-gray-300 text-sm max-w-2xl">
-            Compare fuel prices across 8 West African countries in real-time. Sierra Leone prices are live from official sources.
+            Compare fuel prices across {REGIONAL_COUNTRIES.length} West African countries. Sierra Leone prices are live from official sources.
             All prices shown in USD equivalent for fair comparison.
           </p>
 
@@ -979,14 +983,14 @@ export default function RegionalComparison() {
                   </span>
                   <div className="flex items-baseline gap-2 mb-1">
                     <p className="text-2xl sm:text-3xl font-black tracking-tight leading-none">
-                      #{sl.rank}
+                      {sl.rank ? `#${sl.rank}` : '—'}
                     </p>
-                    {sl.rank <= 3 && (
+                    {sl.rank > 0 && sl.rank <= 3 && (
                       <span className="text-2xl">{getRankMedal(sl.rank)}</span>
                     )}
                   </div>
                   <p className="text-blue-100/70 text-xs font-medium mt-2">
-                    out of {computed.length} countries
+                    out of {computed.filter(c => c.rank > 0).length} ranked countries
                   </p>
                 </div>
               </div>
@@ -1112,7 +1116,7 @@ export default function RegionalComparison() {
           <Info className="w-4 h-4 shrink-0 text-blue-500" />
           <span>
             <strong>Sierra Leone</strong> prices are fetched live from official government sources.
-            Other countries use the latest admin-verified data. Prices shown in USD use July 2026 exchange rates.
+            Other countries use admin-managed prices or legacy reference data. USD quotes use saved prices or exchange rates. N/A means a price is unavailable and is not ranked.
           </span>
         </div>
 

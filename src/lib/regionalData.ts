@@ -172,23 +172,25 @@ export const REGIONAL_COUNTRIES: RegionalCountry[] = [
     lng: -5.5471,
   },
   {
-    id: 'GM',
-    name: 'The Gambia',
-    flag: '🇬🇲',
-    capital: 'Banjul',
-    currency: 'Gambian Dalasi',
-    currencyCode: 'GMD',
-    currencySymbol: 'D',
-    exchangeRateToUSD: 71.5,
-    prices: {
-      petrol: 95,
-      diesel: 88,
-      kerosene: 78,
-    },
-    lastUpdated: '2026-07-23',
-    sourceUrl: 'https://www.gna.gm',
-    lat: 13.4432,
-    lng: -15.3101,
+    id: 'BJ', name: 'Benin', flag: '🇧🇯', capital: 'Porto-Novo',
+    currency: 'West African CFA Franc', currencyCode: 'XOF', currencySymbol: 'CFA',
+    exchangeRateToUSD: 0, prices: { petrol: 0, diesel: 0, kerosene: 0 },
+    lastUpdated: '', sourceUrl: 'https://www.globalpetrolprices.com/Benin/',
+    lat: 9.3077, lng: 2.3158,
+  },
+  {
+    id: 'TG', name: 'Togo', flag: '🇹🇬', capital: 'Lomé',
+    currency: 'West African CFA Franc', currencyCode: 'XOF', currencySymbol: 'CFA',
+    exchangeRateToUSD: 0, prices: { petrol: 0, diesel: 0, kerosene: 0 },
+    lastUpdated: '', sourceUrl: 'https://www.globalpetrolprices.com/Togo/',
+    lat: 8.6195, lng: 0.8248,
+  },
+  {
+    id: 'ML', name: 'Mali', flag: '🇲🇱', capital: 'Bamako',
+    currency: 'West African CFA Franc', currencyCode: 'XOF', currencySymbol: 'CFA',
+    exchangeRateToUSD: 0, prices: { petrol: 0, diesel: 0, kerosene: 0 },
+    lastUpdated: '', sourceUrl: 'https://www.globalpetrolprices.com/Mali/',
+    lat: 17.5707, lng: -3.9962,
   },
 ];
 
@@ -198,7 +200,7 @@ export const REGIONAL_COUNTRIES: RegionalCountry[] = [
  * Convert a local price to USD equivalent.
  */
 export function toUSD(localPrice: number, exchangeRate: number): number {
-  return localPrice / exchangeRate;
+  return localPrice > 0 && Number.isFinite(localPrice) && exchangeRate > 0 && Number.isFinite(exchangeRate) ? localPrice / exchangeRate : 0;
 }
 
 /**
@@ -209,7 +211,7 @@ export function diffVsSierraLeone(
   countryUSD: number,
   slUSD: number
 ): number {
-  if (!slUSD) return 0;
+  if (!(slUSD > 0) || !(countryUSD > 0)) return NaN;
   return ((countryUSD - slUSD) / slUSD) * 100;
 }
 
@@ -272,7 +274,7 @@ export function computeRegionalData(
   });
   sorted.forEach((c, i) => {
     const original = enriched.find(e => e.id === c.id);
-    if (original) original.rank = i + 1;
+    if (original && c[fuelKey] > 0) original.rank = i + 1;
   });
 
   return enriched;
@@ -285,6 +287,7 @@ export function getMockHistoricalData(countries: RegionalCountry[], fuelType: Fu
     const entry: Record<string, any> = { month };
     countries.forEach(c => {
       const baseUSD = toUSD(c.prices[fuelType], c.exchangeRateToUSD);
+      if (baseUSD <= 0) { entry[c.name] = null; return; }
       // Simulate slight variation per month
       const variance = 1 + (Math.sin(i * c.id.charCodeAt(0)) * 0.08);
       entry[c.name] = parseFloat((baseUSD * variance).toFixed(3));
@@ -302,7 +305,9 @@ const COUNTRY_COLORS: Record<string, string> = {
   NG: '#8B5CF6',
   SN: '#EC4899',
   CI: '#F97316',
-  GM: '#06B6D4',
+  BJ: '#06B6D4',
+  TG: '#A16207',
+  ML: '#6366F1',
 };
 
 export function getCountryColor(id: string): string {
@@ -311,11 +316,12 @@ export function getCountryColor(id: string): string {
 
 /** Format USD with 3 decimal places */
 export function formatUSD(val: number): string {
-  return `$${val.toFixed(3)}`;
+  return Number.isFinite(val) && val > 0 ? `${val.toFixed(3)}` : 'N/A';
 }
 
 /** Format local price with currency symbol */
 export function formatLocal(val: number, symbol: string): string {
+  if (!Number.isFinite(val) || val <= 0) return 'N/A';
   if (val >= 1000) {
     return `${symbol} ${val.toLocaleString()}`;
   }
@@ -324,6 +330,7 @@ export function formatLocal(val: number, symbol: string): string {
 
 /** Get rank medal emoji */
 export function getRankMedal(rank: number): string {
+  if (!rank) return '—';
   if (rank === 1) return '🥇';
   if (rank === 2) return '🥈';
   if (rank === 3) return '🥉';
