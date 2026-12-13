@@ -28,10 +28,12 @@ export function validateMeta(title: string, date: string, notes: string) {
 export function makeSnapshot(records: Record<string, any>, live: RegionalFuelPrices, officialDate: string): PublicationRow[] {
   return REGIONAL_COUNTRIES.map(c => {
     const r = records[c.id];
-    const local = Object.fromEntries(fuels.map(f => [f, positive(c.isSierraLeone ? live[f] : r?.[f] ?? c.prices[f])])) as RegionalFuelPrices;
+    const localFor = (f: FuelType) => positive(c.isSierraLeone ? live[f] : r?.[f] ?? c.prices[f]);
+    const local: RegionalFuelPrices = {petrol:localFor('petrol'),diesel:localFor('diesel'),kerosene:localFor('kerosene')};
     const rate = positive(r?.exchangeRateToUSD ?? c.exchangeRateToUSD);
     const manual = activeUSD(r,local);
-    const usd = Object.fromEntries(fuels.map(f => [f, local[f] > 0 ? positive(manual?.[f] ?? toUSD(local[f],rate)) : 0])) as RegionalFuelPrices;
+    const usdFor = (f: FuelType) => local[f] > 0 ? positive(manual?.[f] ?? toUSD(local[f],rate)) : 0;
+    const usd: RegionalFuelPrices = {petrol:usdFor('petrol'),diesel:usdFor('diesel'),kerosene:usdFor('kerosene')};
     const quality: PublicationRow['quality'] = !fuels.some(f => local[f] > 0) ? 'missing' : positive(r?.exchangeRateToUSD) && (c.isSierraLeone || (r && fuels.every(f => r[f] !== undefined && r[f] !== null))) ? 'recorded' : 'reference';
     return { id:c.id, name:c.name, currency:c.currencyCode, local, usd, rate,
       source:r?.priceSourceUrl || c.sourceUrl || '', effectiveDate:c.isSierraLeone ? officialDate : r?.priceEffectiveDate || (r ? r.updatedAt?.toDate?.().toISOString().slice(0,10) || '' : c.lastUpdated.slice(0,10)), quality };
