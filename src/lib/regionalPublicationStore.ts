@@ -73,14 +73,14 @@ export async function publishRegional(expected:number,title:string,date:string,n
     if (!current.latestId && Object.keys(current.entries).length) {
       const baseline={title:'Initial baseline — before first publication',date:today(),notes:'Captured from the existing platform before the first general publication; reference prices are labelled.',rows:makeSnapshot(before,live.prices,live.date),version:1,kind:'baseline',publishedAt:serverTimestamp()};
       tx.set(historyRef(baselineId),baseline);
-      tx.set(auditRef(baselineId,1),{actor,action:'baseline',at:serverTimestamp()});
+      tx.set(auditRef(baselineId,1),{actor,action:'baseline',publicationId:baselineId,version:1,at:serverTimestamp()});
     }
     for (const [country,stage] of Object.entries(current.entries)) {
       const ref=doc(db,'regional_fuel_prices',country);
       tx.set(ref,{...stage.record,updatedAt:serverTimestamp()},{mergeFields:[...Object.keys(stage.record),'updatedAt']});
     }
     tx.set(historyRef(id),{title:title.trim(),date,notes,rows,version:1,kind:'publication',publishedAt:serverTimestamp()});
-    tx.set(auditRef(id,1),{actor,action:'publish',at:serverTimestamp()});
+    tx.set(auditRef(id,1),{actor,action:'publish',publicationId:id,version:1,at:serverTimestamp()});
     const next:WorkingPrices={version:current.version+1,entries:{},latestId:id};
     tx.set(workingRef,next);
     return next;
@@ -96,7 +96,7 @@ export async function correctPublication(original:Publication,edited:Publication
     if (!snap.exists() || snap.data().version!==original.version) throw Error('Publication changed; reopen it.');
     const prev=snap.data(), nextVersion=original.version+1;
     // Keep every previous public version and correction reason in private audit.
-    tx.set(auditRef(original.id,nextVersion),{actor,action:'correction',reason:reason.trim(),previous:prev,at:serverTimestamp()});
+    tx.set(auditRef(original.id,nextVersion),{actor,action:'correction',publicationId:original.id,version:nextVersion,reason:reason.trim(),previous:prev,at:serverTimestamp()});
     tx.update(ref,{title:edited.title.trim(),date:edited.date,notes:edited.notes,rows,version:nextVersion,correctedAt:serverTimestamp()});
   });
 }
