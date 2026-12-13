@@ -2,7 +2,7 @@ import { buildRegionalHistoryPdf } from '../src/utils/regionalHistoryPdf';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REGIONAL_COUNTRIES } from '../src/lib/regionalData';
-import { makeSnapshot, assertFresh, historySeries, validateCorrection, validDate, publicationCsv, type Publication } from '../src/lib/regionalPublication';
+import { makeSnapshot, assertFresh, historySeries, validateCorrection, validDate, publicationCsv, rankPublicationRows, type Publication } from '../src/lib/regionalPublication';
 const live={petrol:40,diesel:45,kerosene:42};
 test('snapshot preserves ten countries, official SL values, reference status and missing data',()=>{
   const rows=makeSnapshot({SL:{petrol:999,exchangeRateToUSD:20},GM:{petrol:99},BJ:{petrol:750,diesel:765,kerosene:0,exchangeRateToUSD:600}},live,'2026-12-07');
@@ -29,14 +29,32 @@ test('published trends exclude legacy reference and missing; revisions validate'
   assert.equal(REGIONAL_COUNTRIES.length,10);
 });
 
-test('branded historical PDF contains archived prices, sources and paginated notes',()=>{
+test('branded historical PDF contains ranked archived prices without source or publication notes section',()=>{
   const rows=makeSnapshot({SL:{exchangeRateToUSD:20},BJ:{petrol:750,diesel:765,kerosene:0,exchangeRateToUSD:600,priceSourceUrl:'https://www.globalpetrolprices.com/Benin/'}},live,'2026-12-07');
   const pub:Publication={id:'test',title:'Regional Prices - Test',date:'2026-12-07',notes:'Historical report notes. '.repeat(75),rows,version:2,kind:'publication'};
   const pdf=buildRegionalHistoryPdf(pub,null);
   const output=pdf.output();
-  assert.ok(pdf.getNumberOfPages()>=2);
+  assert.equal(pdf.getNumberOfPages(),1);
   assert.ok(output.includes('REGIONAL PRICE HISTORY'));
-  assert.ok(output.includes('https://www.globalpetrolprices.com/Benin/'));
+  assert.ok(!output.includes('https://www.globalpetrolprices.com/Benin/'));
+  assert.ok(!output.includes('Sources and publication notes'));
+  assert.ok(!output.includes('Historical report notes.'));
+  assert.ok(output.includes('Rank: Petrol'));
+  assert.ok(buildRegionalHistoryPdf(pub,null,'diesel').output().includes('Rank: Diesel'));
   assert.ok(output.includes('Page 1 of '));
   assert.ok(output.includes('N/A'));
+});
+
+test('history ranks by selected archived USD price without modifying canonical row order',()=>{
+  const rows=makeSnapshot({SL:{exchangeRateToUSD:20},BJ:{petrol:750,diesel:1800,kerosene:0,exchangeRateToUSD:600},TG:{petrol:900,diesel:600,kerosene:0,exchangeRateToUSD:600}},live,'2026-12-07');
+  const chosen=rows.filter(r=>['SL','BJ','TG','ML'].includes(r.id));
+  const before=JSON.stringify(chosen);
+  assert.deepEqual(rankPublicationRows(chosen,'petrol').map(x=>[x.row.id,x.rank]),[['BJ',1],['TG',2],['SL',3],['ML',null]]);
+  assert.deepEqual(rankPublicationRows(chosen,'diesel').map(x=>x.row.id),['TG','SL','BJ','ML']);
+  assert.deepEqual(rankPublicationRows(chosen,'kerosene').map(x=>x.rank),[1,null,null,null]);
+  assert.equal(JSON.stringify(chosen),before);
+  const pub:Publication={id:'test',title:'Ranked',date:'2026-12-07',notes:'',rows:chosen,version:1,kind:'publication'};
+  const csv=publicationCsv(pub,'diesel').split('\r\n');
+  assert.ok(csv[0].includes('Rank (diesel USD)'));
+  assert.ok(csv[1].startsWith('"1","Togo"'));
 });
