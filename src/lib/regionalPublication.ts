@@ -67,7 +67,17 @@ export function historySeries(publications: Publication[], fuel: FuelType) {
     return point;
   });
 }
-export function publicationCsv(p: Publication) {
+/** Rank the archived USD quotes, not current prices. Never mutate the stored country order. */
+export function rankPublicationRows(rows: readonly PublicationRow[], fuel: FuelType = 'petrol') {
+  const valid = (r: PublicationRow) => r.quality !== 'missing' && Number.isFinite(r.usd[fuel]) && r.usd[fuel] > 0;
+  return [...rows].sort((a,b) => {
+    if (valid(a) !== valid(b)) return valid(a) ? -1 : 1;
+    if (!valid(a)) return 0;
+    return a.usd[fuel] - b.usd[fuel];
+  }).map((row,i) => ({row, rank: valid(row) ? i+1 : null}));
+}
+
+export function publicationCsv(p: Publication, fuel: FuelType = 'petrol') {
   const cell = (v: unknown) => '"' + String(v??'').replace(/^[\s]*[=+@-]/,x=>"'"+x).replace(/"/g,'""') + '"';
-  return [['Country','Currency','Petrol local','Petrol USD','Diesel local','Diesel USD','Kerosene local','Kerosene USD','Effective date','Source','Data status'],...p.rows.map(r=>[r.name,r.currency,...fuels.flatMap(f=>[r.local[f]||'N/A',r.usd[f]||'N/A']),r.effectiveDate,r.source,r.quality])].map(r=>r.map(cell).join(',')).join('\r\n');
+  return [['Rank ('+fuel+' USD)','Country','Currency','Petrol local','Petrol USD','Diesel local','Diesel USD','Kerosene local','Kerosene USD','Effective date','Source','Data status'],...rankPublicationRows(p.rows,fuel).map(({row:r,rank})=>[rank??'N/A',r.name,r.currency,...fuels.flatMap(f=>[r.local[f]||'N/A',r.usd[f]||'N/A']),r.effectiveDate,r.source,r.quality])].map(r=>r.map(cell).join(',')).join('\r\n');
 }
