@@ -1,4 +1,6 @@
 import { activeUSD } from '../lib/regionalEntry';
+import { historySeries, type Publication } from '../lib/regionalPublication';
+import { watchPublications } from '../lib/regionalPublicationStore';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db, doc, onSnapshot, collection, query, orderBy, limit } from '../firebase';
 import {
@@ -18,7 +20,7 @@ import { getLogoBase64, drawPdfHeader } from '../utils/pdfUtils';
 import { toCanvas } from 'html-to-image';
 import { trackPdfExport } from '../hooks/useAnalytics';
 import {
-  REGIONAL_COUNTRIES, computeRegionalData, getMockHistoricalData,
+  REGIONAL_COUNTRIES, computeRegionalData,
   getCountryColor, formatUSD, formatLocal, getRankMedal,
   FuelType, ComputedCountry, RegionalCountry
 } from '../lib/regionalData';
@@ -466,7 +468,11 @@ function BarChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType 
 
 // ─── Line Chart (Trends) View ─────────────────────────────────────
 function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType }) {
-  const chartData = useMemo(() => getMockHistoricalData(data, fuel), [data, fuel]);
+  const [publications,setPublications]=useState<Publication[]>([]);
+  const [historyState,setHistoryState]=useState<'loading'|'ready'|'error'>('loading');
+  const [from,setFrom]=useState(''),[to,setTo]=useState('');
+  useEffect(()=>watchPublications(records=>{setPublications(records);setHistoryState('ready');},()=>setHistoryState('error')),[]);
+  const chartData=useMemo(()=>historySeries(publications.filter(p=>(!from||p.date>=from)&&(!to||p.date<=to)),fuel),[publications,fuel,from,to]);
 
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (!active || !payload?.length) return null;
@@ -475,7 +481,7 @@ function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType
         <p className="font-bold text-surface-900 mb-2">{label}</p>
         {payload.map((p: any) => (
           <div key={p.dataKey} className="flex justify-between gap-3">
-            <span className="text-gray-500 truncate max-w-[120px]">{p.dataKey}</span>
+            <span className="text-gray-500 truncate max-w-[120px]">{p.name || p.dataKey}</span>
             <span className="font-bold" style={{ color: p.stroke }}>{formatUSD(p.value)}</span>
           </div>
         ))}
@@ -486,14 +492,14 @@ function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType
   return (
     <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
       <div className="flex items-center gap-2 mb-1">
-        <p className="text-sm font-semibold text-surface-900">6-Month Price Trend</p>
-        <span className="text-xs text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full font-medium">Mock historical data</span>
+        <p className="text-sm font-semibold text-surface-900">Published Price Trends</p>
       </div>
-      <p className="text-xs text-gray-400 mb-4">USD equivalent prices per litre — Feb to Jul 2026</p>
-      <ResponsiveContainer width="100%" height={380}>
+      <p className="text-xs text-gray-400 mb-4">USD per litre — published snapshots; missing and legacy reference prices excluded.</p>
+      <div className="flex flex-wrap gap-2 mb-4 text-xs"><label>From <input type="date" value={from} onChange={e=>setFrom(e.target.value)} className="border rounded p-1"/></label><label>To <input type="date" value={to} onChange={e=>setTo(e.target.value)} className="border rounded p-1"/></label></div>
+      {historyState==='loading'?<p className="py-16 text-center text-sm text-gray-500">Loading published history…</p>:historyState==='error'?<p className="py-16 text-center text-sm text-gray-500">Published history is temporarily unavailable.</p>:chartData.length===0?<p className="py-16 text-center text-sm text-gray-500">No published price history for this date range.</p>:<ResponsiveContainer width="100%" height={380}>
         <LineChart data={chartData} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" />
-          <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+          <XAxis dataKey="date" tick={{ fontSize: 12 }} />
           <YAxis tickFormatter={(v) => `$${v}`} tick={{ fontSize: 11 }} width={55} />
           <Tooltip content={<CustomTooltip />} />
           <Legend />
@@ -501,7 +507,9 @@ function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType
             <Line
               key={c.id}
               type="monotone"
-              dataKey={c.name}
+              dataKey={c.id}
+              name={c.name}
+              connectNulls={false}
               stroke={getCountryColor(c.id)}
               strokeWidth={c.isSierraLeone ? 3 : 1.5}
               dot={{ r: c.isSierraLeone ? 5 : 3 }}
@@ -509,7 +517,7 @@ function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType
             />
           ))}
         </LineChart>
-      </ResponsiveContainer>
+      </ResponsiveContainer>}
     </div>
   );
 }
