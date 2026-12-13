@@ -175,11 +175,25 @@ service cloud.firestore {
              (!('type' in data) || (data.type is string && data.type.size() < 50));
     }
 
+    function isValidTransportCategory(data) {
+      return hasOnlyAllowedFields(['name', 'description', 'icon', 'order', 'routes', 'vehicleTypes', 'createdAt', 'updatedAt']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             (!('description' in data) || (data.description is string && data.description.size() < 500)) &&
+             (!('icon' in data) || (data.icon is string && data.icon.size() < 100)) &&
+             (!('order' in data) || data.order is number) &&
+             (!('routes' in data) || data.routes is list) &&
+             (!('vehicleTypes' in data) || data.vehicleTypes is list) &&
+             (data.createdAt is timestamp || data.createdAt is string) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp || data.updatedAt is string));
+    }
+
     function isValidTransportPrice(data) {
-      return hasOnlyAllowedFields(['route', 'vehicleType', 'price', 'date', 'lastUpdated', 'updatedBy']) &&
+      return hasOnlyAllowedFields(['route', 'vehicleType', 'categoryId', 'price', 'isNegotiable', 'date', 'lastUpdated', 'updatedBy']) &&
              data.route is string && data.route.size() > 0 && data.route.size() < 200 &&
              data.vehicleType is string && data.vehicleType.size() > 0 && data.vehicleType.size() < 100 &&
+             (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() < 100)) &&
              data.price is number && data.price >= 0 &&
+             (!('isNegotiable' in data) || data.isNegotiable is bool) &&
              data.date is string && data.date.size() > 0 && data.date.size() < 20 &&
              (data.lastUpdated is timestamp || data.lastUpdated is string) &&
              data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() < 100;
@@ -243,9 +257,9 @@ service cloud.firestore {
       return hasOnlyAllowedFields(['monthYear', 'petrolPrice', 'dieselPrice', 'kerosenePrice', 'effectiveDate', 'createdAt', 'updatedAt']) &&
              data.monthYear is string && data.monthYear.size() > 0 && data.monthYear.size() < 100 &&
              data.effectiveDate is string && data.effectiveDate.size() > 0 && data.effectiveDate.size() < 100 &&
-             (!('petrolPrice' in data) || data.petrolPrice is number) &&
-             (!('dieselPrice' in data) || data.dieselPrice is number) &&
-             (!('kerosenePrice' in data) || data.kerosenePrice is number) &&
+             (!('petrolPrice' in data) || data.petrolPrice == null || (data.petrolPrice is number && data.petrolPrice >= 0)) &&
+             (!('dieselPrice' in data) || data.dieselPrice == null || (data.dieselPrice is number && data.dieselPrice >= 0)) &&
+             (!('kerosenePrice' in data) || data.kerosenePrice == null || (data.kerosenePrice is number && data.kerosenePrice >= 0)) &&
              (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is string) &&
              (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is string);
     }
@@ -289,9 +303,10 @@ service cloud.firestore {
                     );
       allow delete: if isAdmin();
 
-      // ── My Garage sub-collections ───────────────────────────────────
-      // Each user can only read/write their own vehicles, dispatches, and fuel logs.
-      // Admins can read for support purposes.
+      // ── My Garage sub-collections ───────────────────────────────────────
+      // Each user can only read/write their own vehicles, dispatches, fuel logs,
+      // maintenance records, and service types.
+      // Admins can read for support purposes. Zero impact on other collections.
 
       match /vehicles/{vehicleId} {
         allow read:   if isOwner(userId) || isAdmin();
@@ -409,9 +424,28 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && (isOwner(resource.data.userId) || isAdmin());
     }
 
-    match /transport_prices/{priceId} { allow read, write: if true; }
+    match /transport_categories/{categoryId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidTransportCategory(request.resource.data);
+      allow update: if isAdmin() && isValidTransportCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
 
-    match /transport_price_history/{historyId} { allow read, write: if true; }
+    match /transport_prices/{priceId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidTransportPrice(request.resource.data);
+      allow update: if isAdmin() && isValidTransportPrice(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /transport_price_history/{historyId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidTransportPriceHistory(request.resource.data);
+      allow update: if isAdmin() &&
+                    isValidTransportPriceHistory(request.resource.data) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['price', 'date']);
+      allow delete: if isAdmin();
+    }
 
     match /support_messages/{messageId} {
       allow read: if isAdmin();
@@ -442,7 +476,12 @@ service cloud.firestore {
       allow delete: if isAdmin() || (isAuthenticated() && resource.data.ownerId == request.auth.uid);
     }
 
-    match /vehicle_types/{typeId} { allow read, write: if true; }
+    match /vehicle_types/{typeId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidVehicleType(request.resource.data);
+      allow update: if isAdmin() && isValidVehicleType(request.resource.data);
+      allow delete: if isAdmin();
+    }
 
     match /price_trends/{trendId} {
       allow read: if true;
@@ -458,31 +497,143 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // System configuration and versioning
+    // Regional publication helpers. Public documents contain only report data.
+    function validRegionalPriceMap(p) {
+      return p is map && p.keys().hasAll(['petrol','diesel','kerosene']) &&
+             p.keys().hasOnly(['petrol','diesel','kerosene']) &&
+             p.petrol is number && p.petrol >= 0 && p.petrol <= 1000000000 &&
+             p.diesel is number && p.diesel >= 0 && p.diesel <= 1000000000 &&
+             p.kerosene is number && p.kerosene >= 0 && p.kerosene <= 1000000000;
+    }
+
+    function validRegionalRow(r, countryId) {
+      return r is map &&
+             r.keys().hasAll(['id','name','currency','local','usd','rate','source','effectiveDate','quality']) &&
+             r.keys().hasOnly(['id','name','currency','local','usd','rate','source','effectiveDate','quality']) &&
+             r.id == countryId && r.name is string && r.name.size() <= 100 &&
+             r.currency is string && r.currency.size() == 3 &&
+             validRegionalPriceMap(r.local) && validRegionalPriceMap(r.usd) &&
+             r.rate is number && r.rate >= 0 && r.rate <= 1000000000 &&
+             r.source is string && r.source.size() <= 2000 &&
+             r.effectiveDate is string && r.effectiveDate.size() <= 10 &&
+             r.quality in ['recorded','reference','missing'];
+    }
+
+    function validRegionalPublication(p) {
+      return p.keys().hasAll(['title','date','notes','rows','version','kind','publishedAt']) &&
+             p.keys().hasOnly(['title','date','notes','rows','version','kind','publishedAt','correctedAt']) &&
+             p.title is string && p.title.size() > 0 && p.title.size() <= 160 &&
+             p.date is string && p.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}
+
+    // Safe cached exchange rate data — public read, no secrets
+    match /exchange_rates/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Market intelligence data — publicly readable for users
+    match /market_intelligence/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /price_reports/{reportId} {
+      allow read: if isAdmin(); // Only admins should see all reports.
+      allow create: if isAuthenticated() && isValidPriceReport(request.resource.data) &&
+                    request.resource.data.userId == request.auth.uid &&
+                    isRecent(request.resource.data.createdAt);
+      allow update: if isAdmin() && isValidPriceReport(request.resource.data) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt', 'resolvedBy']);
+      allow delete: if isAdmin();
+    }
+
+    match /blog_posts/{postId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Barrel vs Fuel price snapshots — publicly readable, admin-managed
+    match /barrelFuelSnapshots/{docId} {
+      allow read: if true;
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}) &&
+             p.notes is string && p.notes.size() <= 2000 &&
+             p.version is int && p.version >= 1 &&
+             p.kind in ['publication','baseline'] && p.publishedAt is timestamp &&
+             (!('correctedAt' in p) || p.correctedAt is timestamp) &&
+             p.rows is list && p.rows.size() == 10 &&
+             validRegionalRow(p.rows[0],'SL') && validRegionalRow(p.rows[1],'LR') &&
+             validRegionalRow(p.rows[2],'GN') && validRegionalRow(p.rows[3],'GH') &&
+             validRegionalRow(p.rows[4],'NG') && validRegionalRow(p.rows[5],'SN') &&
+             validRegionalRow(p.rows[6],'CI') && validRegionalRow(p.rows[7],'BJ') &&
+             validRegionalRow(p.rows[8],'TG') && validRegionalRow(p.rows[9],'ML');
+    }
+
+    function publicationAudit(id, version) {
+      let auditId = 'regional-revision-' + id + '-' + string(version);
+      return getAfter(/databases/$(database)/documents/settings/$(auditId)).data;
+    }
+
+    function validPublicationAudit(id, p, action) {
+      let a = publicationAudit(id, p.version);
+      return a.actor == request.auth.uid && a.at == request.time &&
+             a.publicationId == id && a.version == p.version && a.action == action;
+    }
+
+    function validCorrectionAudit(id, p) {
+      let a = publicationAudit(id, p.version);
+      return a.actor == request.auth.uid && a.at == request.time &&
+             a.publicationId == id && a.version == p.version && a.action == 'correction' &&
+             a.reason is string && a.reason.size() > 0 && a.reason.size() <= 1000 &&
+             a.previous == resource.data;
+    }
+
+    function validRevision(id, a) {
+      let p = getAfter(/databases/$(database)/documents/system/$(a.publicationId)).data;
+      return a.keys().hasAll(['actor','action','publicationId','version','at']) &&
+             a.keys().hasOnly(['actor','action','publicationId','version','at','reason','previous']) &&
+             a.actor == request.auth.uid && a.at == request.time &&
+             a.publicationId is string && a.publicationId.matches('^regional-publication-.*') &&
+             a.version is int && a.version >= 1 &&
+             id == 'regional-revision-' + a.publicationId + '-' + string(a.version) &&
+             p.version == a.version &&
+             ((a.version == 1 && p.publishedAt == request.time &&
+               ((a.action == 'baseline' && p.kind == 'baseline') || (a.action == 'publish' && p.kind == 'publication')) &&
+               !('reason' in a) && !('previous' in a)) ||
+              (a.version > 1 && a.action == 'correction' && p.correctedAt == request.time &&
+               a.reason is string && a.reason.size() > 0 && a.reason.size() <= 1000 && a.previous is map));
+    }
+
+    // System configuration remains public-read; only published snapshots use this prefix.
     match /system/{docId} {
       allow read: if true;
-      // Keep existing system configuration behavior; publication snapshots
-      // are never deleted and corrections must increase the revision.
       allow write: if isAdmin() && !docId.matches('^regional-publication-.*');
       allow create: if isAdmin() && docId.matches('^regional-publication-.*') &&
+                    validRegionalPublication(request.resource.data) &&
                     request.resource.data.version == 1 &&
                     request.resource.data.publishedAt == request.time &&
-                    request.resource.data.rows is list && request.resource.data.rows.size() == 10;
+                    !('correctedAt' in request.resource.data) &&
+                    validPublicationAudit(docId,request.resource.data,
+                      request.resource.data.kind == 'baseline' ? 'baseline' : 'publish');
       allow update: if isAdmin() && docId.matches('^regional-publication-.*') &&
+                    validRegionalPublication(request.resource.data) &&
                     request.resource.data.version == resource.data.version + 1 &&
                     request.resource.data.correctedAt == request.time &&
                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','date','notes','rows','version','correctedAt']) &&
-                    request.resource.data.rows is list && request.resource.data.rows.size() == resource.data.rows.size();
+                    validCorrectionAudit(docId,request.resource.data);
+      // No client-side deletion of publications.
     }
 
-    // API keys stored here — admins only, never public (except the brands list)
+    // Settings and drafts stay private; revision records are append-only.
     match /settings/{docId} {
       allow read: if isAdmin() || (docId == 'brands');
       allow write: if isAdmin() && !docId.matches('^regional-revision-.*');
-      // Revision copies contain private administrator identity; append only.
       allow create: if isAdmin() && docId.matches('^regional-revision-.*') &&
-                    request.resource.data.actor == request.auth.uid &&
-                    request.resource.data.at == request.time;
+                    validRevision(docId,request.resource.data);
     }
 
     // Safe cached exchange rate data — public read, no secrets

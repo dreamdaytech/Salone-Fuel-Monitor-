@@ -1,4 +1,6 @@
 import { activeUSD } from '../lib/regionalEntry';
+import RegionalPriceHistory from '../components/RegionalPriceHistory';
+import { History } from 'lucide-react';
 import { historySeries, type Publication } from '../lib/regionalPublication';
 import { watchPublications } from '../lib/regionalPublicationStore';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -25,7 +27,7 @@ import {
   FuelType, ComputedCountry, RegionalCountry
 } from '../lib/regionalData';
 
-type ViewMode = 'table' | 'card' | 'map' | 'bar' | 'line';
+type ViewMode = 'table' | 'card' | 'map' | 'bar' | 'line' | 'history';
 type CurrencyMode = 'usd' | 'local';
 type SortField = 'rank' | 'name' | 'petrol' | 'diesel' | 'kerosene' | 'diff';
 type SortDir = 'asc' | 'desc';
@@ -36,6 +38,7 @@ const VIEW_MODES: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
   { id: 'map',    label: 'Map',       icon: <MapIcon className="w-4 h-4" /> },
   { id: 'bar',    label: 'Bar Chart', icon: <BarChart3 className="w-4 h-4" /> },
   { id: 'line',   label: 'Trends',    icon: <TrendingUp className="w-4 h-4" /> },
+  { id: 'history', label: 'Price History', icon: <History className="w-4 h-4" /> },
 ];
 
 const FUEL_TYPES: { id: FuelType; label: string; color: string }[] = [
@@ -1049,11 +1052,12 @@ export default function RegionalComparison() {
         {/* Controls Bar */}
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 mb-6 flex flex-wrap gap-4 items-center justify-between">
           {/* View Mode Toggle */}
-          <div className="flex items-center bg-gray-100 rounded-xl p-1 gap-0.5">
+          <div className="flex flex-wrap items-center bg-gray-100 rounded-xl p-1 gap-0.5">
             {VIEW_MODES.map(vm => (
               <button
                 key={vm.id}
                 onClick={() => setViewMode(vm.id)}
+                aria-label={vm.label} title={vm.label}
                 className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all ${
                   viewMode === vm.id
                     ? 'bg-white text-primary shadow-sm'
@@ -1061,12 +1065,12 @@ export default function RegionalComparison() {
                 }`}
               >
                 {vm.icon}
-                <span className="hidden sm:inline">{vm.label}</span>
+                <span className={vm.id==='history'?'inline':'hidden sm:inline'}>{vm.label}</span>
               </button>
             ))}
           </div>
 
-          <div className="flex items-center gap-3 flex-wrap">
+          {viewMode!=='history'&&<div className="flex items-center gap-3 flex-wrap">
             {/* Fuel Type Dropdown */}
             <div className="relative">
               <Fuel className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
@@ -1116,7 +1120,7 @@ export default function RegionalComparison() {
               <RefreshCw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Refresh</span>
             </button>
-          </div>
+          </div>}
         </div>
 
         {/* Info banner */}
@@ -1129,7 +1133,7 @@ export default function RegionalComparison() {
         </div>
 
         {/* Loading state */}
-        {slLoading ? (
+        {viewMode==='history' ? <RegionalPriceHistory readOnly/> : slLoading ? (
           <div className="flex items-center justify-center py-20">
             <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
           </div>

@@ -1,3 +1,4 @@
+import { buildRegionalHistoryPdf } from '../src/utils/regionalHistoryPdf';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REGIONAL_COUNTRIES } from '../src/lib/regionalData';
@@ -26,4 +27,16 @@ test('published trends exclude legacy reference and missing; revisions validate'
   assert.equal(validDate('2026-02-30'),false);
   assert.ok(publicationCsv(pub).includes('N/A'));
   assert.equal(REGIONAL_COUNTRIES.length,10);
+});
+
+test('branded historical PDF contains archived prices, sources and paginated notes',()=>{
+  const rows=makeSnapshot({SL:{exchangeRateToUSD:20},BJ:{petrol:750,diesel:765,kerosene:0,exchangeRateToUSD:600,priceSourceUrl:'https://www.globalpetrolprices.com/Benin/'}},live,'2026-12-07');
+  const pub:Publication={id:'test',title:'Regional Prices - Test',date:'2026-12-07',notes:'Historical report notes. '.repeat(75),rows,version:2,kind:'publication'};
+  const pdf=buildRegionalHistoryPdf(pub,null);
+  const output=pdf.output();
+  assert.ok(pdf.getNumberOfPages()>=2);
+  assert.ok(output.includes('REGIONAL PRICE HISTORY'));
+  assert.ok(output.includes('https://www.globalpetrolprices.com/Benin/'));
+  assert.ok(output.includes('Page 1 of '));
+  assert.ok(output.includes('N/A'));
 });
