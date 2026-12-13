@@ -28,16 +28,28 @@ export function buildRegionalHistoryPdf(p:Publication,logo:string|null,fuel:Fuel
   const cardW=(body-9)/4;
   counts.forEach(([label,n],i)=>{const x=margin+i*(cardW+3);doc.setFillColor(241,245,249);doc.roundedRect(x,y,cardW,15,2,2,'F');doc.setFontSize(8);doc.setTextColor(71,85,105);doc.text(label,x+3,y+5);doc.setFont('helvetica','bold');doc.setFontSize(15);doc.setTextColor(0,114,198);doc.text(String(n),x+3,y+12);doc.setFont('helvetica','normal');});y+=22;
   const ranked=rankPublicationRows(p.rows,fuel);
+  const ranks = Object.fromEntries(fuels.map(f=>[f,new Map(rankPublicationRows(p.rows,f).map(({row,rank})=>[row.id,rank]))])) as Record<FuelType,Map<string,number|null>>;
+  const selectedGroup = fuels.indexOf(fuel);
+  const selectedStart = 2+selectedGroup*3;
+  const selectedEnd = selectedStart+2;
   section('Archived fuel prices per litre | Rank: '+fuel[0].toUpperCase()+fuel.slice(1)+' (USD/L, cheapest first)');
   doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(71,85,105);
+  doc.text('Sorted by '+fuel[0].toUpperCase()+fuel.slice(1)+' USD/L. Each fuel has its own rank; lowest available price = 1.',margin,y);y+=4;
   doc.text('N/A = unavailable / unranked. Reference only = legacy estimate. Archived prices, not live prices.',margin,y);y+=5;
   autoTable(doc,{startY:y,margin:{top:42,left:margin,right:margin,bottom:19},theme:'grid',
-    head:[[{content:'Rank',rowSpan:2},{content:'Country',rowSpan:2},{content:'Currency',rowSpan:2},{content:'Petrol',colSpan:2},{content:'Diesel',colSpan:2},{content:'Kerosene',colSpan:2},{content:'Effective date',rowSpan:2},{content:'Data status',rowSpan:2}],['Local','USD','Local','USD','Local','USD']],
-    body:ranked.map(({row:r,rank})=>[rank===null?'N/A':String(rank),safe(r.name),safe(r.currency),...fuels.flatMap(f=>[local(r.local[f]),formatUSD(r.usd[f])]),date(r.effectiveDate),quality(r.quality)]),
-    styles:{font:'helvetica',fontSize:8,cellPadding:1.7,overflow:'linebreak',textColor:[30,41,59],lineColor:[226,232,240],lineWidth:0.15},
+    head:[[{content:'Country',rowSpan:2},{content:'Currency',rowSpan:2},...fuels.map(f=>({content:f[0].toUpperCase()+f.slice(1)+(f===fuel?' (sorted)':''),colSpan:3,styles:{fillColor:f===fuel?[0,94,155] as [number,number,number]:[0,114,198] as [number,number,number]}})),{content:'Effective date',rowSpan:2},{content:'Data status',rowSpan:2}],['Rank','Local','USD','Rank','Local','USD','Rank','Local','USD']],
+    body:ranked.map(({row:r})=>[safe(r.name),safe(r.currency),...fuels.flatMap(f=>[String(ranks[f].get(r.id)??'N/A'),r.quality==='missing'?'N/A':local(r.local[f]),r.quality==='missing'?'N/A':formatUSD(r.usd[f])]),date(r.effectiveDate),quality(r.quality)]),
+    styles:{font:'helvetica',fontSize:7.7,cellPadding:1.4,overflow:'linebreak',textColor:[30,41,59],lineColor:[226,232,240],lineWidth:0.15},
     headStyles:{fillColor:[0,114,198],textColor:255,halign:'center',fontStyle:'bold'},
-    alternateRowStyles:{fillColor:[248,250,252]},columnStyles:{0:{cellWidth:12,halign:'center'},1:{cellWidth:34},2:{cellWidth:17},3:{halign:'right'},4:{halign:'right'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'},8:{halign:'right'},9:{cellWidth:25},10:{cellWidth:25}},rowPageBreak:'avoid',
-    didParseCell(data){if(data.section==='body'&&ranked[data.row.index]?.row.id==='SL'){data.cell.styles.fillColor=[236,253,245];data.cell.styles.fontStyle='bold';}},
+    alternateRowStyles:{fillColor:[248,250,252]},columnStyles:{0:{cellWidth:31},1:{cellWidth:15},2:{cellWidth:12,halign:'center'},3:{cellWidth:24,halign:'right'},4:{cellWidth:18,halign:'right'},5:{cellWidth:12,halign:'center'},6:{cellWidth:24,halign:'right'},7:{cellWidth:18,halign:'right'},8:{cellWidth:12,halign:'center'},9:{cellWidth:24,halign:'right'},10:{cellWidth:18,halign:'right'},11:{cellWidth:22},12:{cellWidth:18}},rowPageBreak:'avoid',
+    didParseCell(data){
+      const col=data.column.index;
+      if(data.section==='head'&&data.row.index===1&&col>=selectedStart&&col<=selectedEnd) data.cell.styles.fillColor=[0,94,155];
+      if(data.section==='body'){
+        if(ranked[data.row.index]?.row.id==='SL'){data.cell.styles.fillColor=[236,253,245];data.cell.styles.fontStyle='bold';}
+        if(col>=selectedStart&&col<=selectedEnd){data.cell.styles.fontStyle='bold';data.cell.styles.textColor=[0,94,155];}
+      }
+    },
     willDrawPage(){if(doc.getNumberOfPages()>1)header();}
   });
   const pages=doc.getNumberOfPages();

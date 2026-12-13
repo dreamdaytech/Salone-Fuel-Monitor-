@@ -72,3 +72,21 @@ test('historical chart keeps selected rank order and represents unavailable pric
   }
   assert.equal(JSON.stringify(chosen),original);
 });
+
+test('PDF sorts by the selected fuel and prints independent ranks for each fuel',()=>{
+  const rows=makeSnapshot({SL:{exchangeRateToUSD:20},BJ:{petrol:750,diesel:1800,kerosene:0,exchangeRateToUSD:600},TG:{petrol:900,diesel:600,kerosene:0,exchangeRateToUSD:600}},live,'2026-12-07').filter(r=>['SL','BJ','TG','ML'].includes(r.id));
+  const pub:Publication={id:'rank-test',title:'Rank test',date:'2026-12-07',notes:'',rows,version:1,kind:'publication'};
+  for(const fuel of ['petrol','diesel','kerosene'] as const){
+    const doc=buildRegionalHistoryPdf(pub,null,fuel);
+    const table=(doc as any).lastAutoTable;
+    const expected=rankPublicationRows(rows,fuel);
+    assert.deepEqual(table.body.map((r:any)=>r.cells[0].text.join(' ')),expected.map(r=>r.row.name));
+    for(let i=0;i<expected.length;i++){
+      for(const [j,f] of (['petrol','diesel','kerosene'] as const).entries()){
+        const rank=rankPublicationRows(rows,f).find(r=>r.row.id===expected[i].row.id)?.rank;
+        assert.equal(table.body[i].cells[2+j*3].text.join(' '),String(rank??'N/A'));
+      }
+    }
+    assert.ok(doc.output().includes('Sorted by '+fuel[0].toUpperCase()+fuel.slice(1)));
+  }
+});
