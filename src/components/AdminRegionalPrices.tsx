@@ -481,6 +481,7 @@ export default function AdminRegionalPrices() {
     const merged = stage ? {...savedData[c.id],...stage.record} : savedData[c.id];
     const base = makeDraft(c, merged, slGovPrices);
     base.revision = revision(savedData[c.id]);
+    base.stageRevision = JSON.stringify(stage ?? null);
     return { ...c, base, draft: drafts[c.id] ?? base, isDirty: !!drafts[c.id], staged: !!stage };
   });
   type Entry = typeof entries[number];
@@ -504,6 +505,7 @@ export default function AdminRegionalPrices() {
     try {
       const changes: Record<string,StagedPrice> = {};
       for (const row of rows) {
+        if (row.draft.stageRevision !== row.base.stageRevision) throw Error(row.name+' draft changed in another session. Cancel and review the latest draft.');
         if (row.isSierraLeone && fuels.some(f=>!slGovPrices?.[f] || row.base.local[f]!==row.draft.local[f])) throw Error('Check Price Trends and reopen Sierra Leone before saving.');
         if (row.draft.review && row.base.locked) throw Error(row.name+' is locked against scraping.');
         changes[row.id] = {record:priceRecord(row,row.draft),baseRevision:row.draft.revision,official:row.isSierraLeone?{petrol:Number(row.draft.local.petrol),diesel:Number(row.draft.local.diesel),kerosene:Number(row.draft.local.kerosene)}:null};
@@ -725,7 +727,7 @@ export default function AdminRegionalPrices() {
             <h3 className="font-bold">Publish Regional Fuel Prices</h3>
             <p className="text-xs text-gray-500">{REGIONAL_COUNTRIES.length} countries · {stagedCount} changed · all countries included in history. Missing prices remain N/A; legacy reference data is labelled.</p>
             <div className="grid gap-2 sm:grid-cols-2"><label>Publication title<input className="block w-full rounded border p-2" maxLength={160} value={publishTitle} onChange={e=>setPublishTitle(e.target.value)}/></label><label>Publication date<input type="date" max={today()} className="block w-full rounded border p-2" value={publishDate} onChange={e=>setPublishDate(e.target.value)}/></label></div>
-            <label className="block">Notes (optional)<textarea maxLength={2000} className="block w-full rounded border p-2" value={publishNotes} onChange={e=>setPublishNotes(e.target.value)}/></label>
+            <label className="block">Public publication notes (optional)<textarea maxLength={2000} className="block w-full rounded border p-2" value={publishNotes} onChange={e=>setPublishNotes(e.target.value)}/></label>
             <div className="flex gap-2"><button onClick={()=>setPublishOpen(false)} className="rounded-xl border px-3 py-2">Cancel</button><button disabled={isSaving||!workingLoaded||!loaded||!!Object.keys(drafts).length||!publishTitle.trim()||!publishDate} onClick={publishAll} className="rounded-xl bg-primary text-white px-4 py-2 font-bold disabled:opacity-50">Publish All Regional Prices</button></div>
           </fieldset>}
 
@@ -860,6 +862,7 @@ export default function AdminRegionalPrices() {
                           {entry.isSierraLeone && (
                             <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">{slGovPrices ? 'LIVE DATA' : 'WAITING FOR DATA'}</span>
                           )}
+                          {entry.staged&&working.entries[entry.id].baseRevision!==revision(savedData[entry.id])&&<span className="text-xs text-amber-800">Public data changed — review draft</span>}
                           {entry.staged&&!entry.isDirty&&<span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full">DRAFT SAVED</span>}
                           {entry.isDirty && (
                             <span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">UNSAVED</span>

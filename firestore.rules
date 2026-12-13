@@ -461,13 +461,28 @@ service cloud.firestore {
     // System configuration and versioning
     match /system/{docId} {
       allow read: if true;
-      allow write: if isAdmin();
+      // Keep existing system configuration behavior; publication snapshots
+      // are never deleted and corrections must increase the revision.
+      allow write: if isAdmin() && !docId.matches('^regional-publication-.*');
+      allow create: if isAdmin() && docId.matches('^regional-publication-.*') &&
+                    request.resource.data.version == 1 &&
+                    request.resource.data.publishedAt == request.time &&
+                    request.resource.data.rows is list && request.resource.data.rows.size() == 10;
+      allow update: if isAdmin() && docId.matches('^regional-publication-.*') &&
+                    request.resource.data.version == resource.data.version + 1 &&
+                    request.resource.data.correctedAt == request.time &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','date','notes','rows','version','correctedAt']) &&
+                    request.resource.data.rows is list && request.resource.data.rows.size() == resource.data.rows.size();
     }
 
     // API keys stored here — admins only, never public (except the brands list)
     match /settings/{docId} {
       allow read: if isAdmin() || (docId == 'brands');
-      allow write: if isAdmin();
+      allow write: if isAdmin() && !docId.matches('^regional-revision-.*');
+      // Revision copies contain private administrator identity; append only.
+      allow create: if isAdmin() && docId.matches('^regional-revision-.*') &&
+                    request.resource.data.actor == request.auth.uid &&
+                    request.resource.data.at == request.time;
     }
 
     // Safe cached exchange rate data — public read, no secrets

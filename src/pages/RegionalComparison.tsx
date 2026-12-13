@@ -496,7 +496,7 @@ function LineChartView({ data, fuel }: { data: ComputedCountry[]; fuel: FuelType
       </div>
       <p className="text-xs text-gray-400 mb-4">USD per litre — published snapshots; missing and legacy reference prices excluded.</p>
       <div className="flex flex-wrap gap-2 mb-4 text-xs"><label>From <input type="date" value={from} onChange={e=>setFrom(e.target.value)} className="border rounded p-1"/></label><label>To <input type="date" value={to} onChange={e=>setTo(e.target.value)} className="border rounded p-1"/></label></div>
-      {historyState==='loading'?<p className="py-16 text-center text-sm text-gray-500">Loading published history…</p>:historyState==='error'?<p className="py-16 text-center text-sm text-gray-500">Published history is temporarily unavailable.</p>:chartData.length===0?<p className="py-16 text-center text-sm text-gray-500">No published price history for this date range.</p>:<ResponsiveContainer width="100%" height={380}>
+      {historyState==='loading'?<p className="py-16 text-center text-sm text-gray-500">Loading published history…</p>:historyState==='error'?<p className="py-16 text-center text-sm text-gray-500">Published history is temporarily unavailable.</p>:!chartData.some(point=>data.some(c=>Number(point[c.id])>0))?<p className="py-16 text-center text-sm text-gray-500">No published price history for this date range.</p>:<ResponsiveContainer width="100%" height={380}>
         <LineChart data={chartData} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" />
           <XAxis dataKey="date" tick={{ fontSize: 12 }} />

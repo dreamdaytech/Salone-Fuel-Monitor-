@@ -67,7 +67,7 @@ export async function publishRegional(expected:number,title:string,date:string,n
     for (const [country,stage] of Object.entries(current.entries)) {
       if (!REGIONAL_COUNTRIES.some(c=>c.id===country)) throw Error('Draft contains a retired country. Discard it before publishing.');
       assertFresh(stage,before[country],live.prices);
-      after[country]={...before[country],...stage.record};
+      after[country]={...before[country],...stage.record,updatedAt:null};
     }
     const rows=makeSnapshot(after,live.prices,live.date);
     if (!current.latestId && Object.keys(current.entries).length) {

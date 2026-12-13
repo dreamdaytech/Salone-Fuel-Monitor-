@@ -32,9 +32,9 @@ export function makeSnapshot(records: Record<string, any>, live: RegionalFuelPri
     const rate = positive(r?.exchangeRateToUSD ?? c.exchangeRateToUSD);
     const manual = activeUSD(r,local);
     const usd = Object.fromEntries(fuels.map(f => [f, local[f] > 0 ? positive(manual?.[f] ?? toUSD(local[f],rate)) : 0])) as RegionalFuelPrices;
-    const quality = !fuels.some(f => local[f] > 0) ? 'missing' : c.isSierraLeone || (r && fuels.every(f => r[f] !== undefined && r[f] !== null)) ? 'recorded' : 'reference';
+    const quality: PublicationRow['quality'] = !fuels.some(f => local[f] > 0) ? 'missing' : positive(r?.exchangeRateToUSD) && (c.isSierraLeone || (r && fuels.every(f => r[f] !== undefined && r[f] !== null))) ? 'recorded' : 'reference';
     return { id:c.id, name:c.name, currency:c.currencyCode, local, usd, rate,
-      source:r?.priceSourceUrl || c.sourceUrl || '', effectiveDate:c.isSierraLeone ? officialDate : r?.priceEffectiveDate || (r?.updatedAt?.toDate?.().toISOString().slice(0,10) ?? c.lastUpdated.slice(0,10)), quality };
+      source:r?.priceSourceUrl || c.sourceUrl || '', effectiveDate:c.isSierraLeone ? officialDate : r?.priceEffectiveDate || (r ? r.updatedAt?.toDate?.().toISOString().slice(0,10) || '' : c.lastUpdated.slice(0,10)), quality };
   });
 }
 export function assertFresh(staged: StagedPrice, current: any, live: RegionalFuelPrices) {
@@ -44,6 +44,7 @@ export function assertFresh(staged: StagedPrice, current: any, live: RegionalFue
 export function validateCorrection(rows: PublicationRow[]) {
   if (rows.length < 1 || new Set(rows.map(r=>r.id)).size !== rows.length) throw Error('Invalid country list');
   return rows.map(r => {
+    if (!['recorded','reference','missing'].includes(r.quality)) throw Error(r.name + ': invalid data status');
     if (r.effectiveDate && !validDate(r.effectiveDate)) throw Error(r.name + ': invalid effective date');
     if (r.source) {
       const u = new URL(r.source);

@@ -10,6 +10,7 @@ test('snapshot preserves ten countries, official SL values, reference status and
   assert.equal(rows.find(r=>r.id==='BJ')?.usd.kerosene,0);
   assert.equal(rows.find(r=>r.id==='ML')?.quality,'missing');
   assert.equal(rows.find(r=>r.id==='LR')?.quality,'reference');
+  assert.equal(makeSnapshot({},live,'2026-12-07')[0].quality,'reference');
 });
 test('stale changes rejected',()=>{
   assert.throws(()=>assertFresh({record:{},baseRevision:'missing',official:null},{updatedAt:'new'},live));
@@ -17,7 +18,7 @@ test('stale changes rejected',()=>{
   assert.doesNotThrow(()=>assertFresh({record:{},baseRevision:'missing',official:live},undefined,live));
 });
 test('published trends exclude legacy reference and missing; revisions validate',()=>{
-  const rows=makeSnapshot({},live,'2026-12-07');
+  const rows=makeSnapshot({SL:{exchangeRateToUSD:20}},live,'2026-12-07');
   const pub:Publication={id:'x',title:'Test',date:'2026-12-07',notes:'',rows,version:1,kind:'publication'};
   const [point]=historySeries([pub],'petrol');
   assert.equal(point.LR,null);assert.equal(point.ML,null);assert.ok(Number(point.SL)>0);
