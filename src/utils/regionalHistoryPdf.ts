@@ -35,7 +35,7 @@ export function buildRegionalHistoryPdf(p:Publication,logo:string|null) {
     headStyles:{fillColor:[0,114,198],textColor:255,halign:'center',fontStyle:'bold'},
     alternateRowStyles:{fillColor:[248,250,252]},columnStyles:{0:{cellWidth:36},1:{cellWidth:19},2:{halign:'right'},3:{halign:'right'},4:{halign:'right'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'},8:{cellWidth:27},9:{cellWidth:26}},rowPageBreak:'avoid',
     didParseCell(data){if(data.section==='body'&&p.rows[data.row.index]?.id==='SL'){data.cell.styles.fillColor=[236,253,245];data.cell.styles.fontStyle='bold';}},
-    willDrawPage(){if(doc.internal.getCurrentPageInfo().pageNumber>1)header();}
+    willDrawPage(){if(doc.getNumberOfPages()>1)header();}
   });
   // Dedicated provenance page avoids crowding the price matrix. AutoTable handles long URLs and notes.
   doc.addPage();y=header();section('Sources and publication notes');
@@ -52,7 +52,7 @@ export function buildRegionalHistoryPdf(p:Publication,logo:string|null) {
     body:[[safe(p.notes)||'No publication notes provided.'],['N/A means unavailable; it does not mean a zero-priced fuel. Recorded prices are captured from saved data. Reference-only prices may contain legacy estimates and should not be treated as verified historical observations.'],['This report represents the selected publication and revision, not current live fuel prices. Official Sierra Leone prices may have changed since publication.']],
     styles:{font:'helvetica',fontSize:9,cellPadding:2.5,overflow:'linebreak',textColor:[51,65,85]},
     headStyles:{fillColor:[232,245,255],textColor:[0,92,160],fontStyle:'bold'},
-    willDrawPage(){if(doc.internal.getCurrentPageInfo().pageNumber>1)header();}
+    willDrawPage(){if(doc.getNumberOfPages()>1)header();}
   });
   const pages=doc.getNumberOfPages();
   for(let i=1;i<=pages;i++){doc.setPage(i);doc.setDrawColor(226,232,240);doc.setLineWidth(.3);doc.line(margin,height-14,width-margin,height-14);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(100,116,139);doc.text('Salone Fuel Monitor | salonefuelmonitor.com',margin,height-9);doc.text('Page '+i+' of '+pages,width-margin,height-9,{align:'right'});}
