@@ -1,4 +1,7 @@
-import { runTransaction } from 'firebase/firestore';
+import RegionalPriceHistory from './RegionalPriceHistory';
+import { emptyWorking, today, type StagedPrice } from '../lib/regionalPublication';
+import { watchWorking, saveStaged, discardStaged, publishRegional } from '../lib/regionalPublicationStore';
+import { History, Send } from 'lucide-react';
 import { fuels, impliedRate, makeDraft, priceRecord, revision, type PriceDraft } from '../lib/regionalEntry';
 import React, { useState, useEffect } from 'react';
 import { db, collection, doc, setDoc, onSnapshot, serverTimestamp, query, orderBy, limit } from '../firebase';
@@ -366,11 +369,19 @@ export default function AdminRegionalPrices() {
   const [oldLeones, setOldLeones] = useState('');
   const [drafts, setDrafts] = useState<Record<string, PriceDraft>>({});
   const [loaded, setLoaded] = useState(false);
+  const [working,setWorking] = useState(emptyWorking);
+  const [workingLoaded,setWorkingLoaded] = useState(false);
+  const [workingError,setWorkingError] = useState('');
+  const [publishOpen,setPublishOpen] = useState(false);
+  const [publishTitle,setPublishTitle] = useState('Regional Fuel Prices — '+today());
+  const [publishDate,setPublishDate] = useState(today());
+  const [publishNotes,setPublishNotes] = useState('');
+  useEffect(()=>watchWorking(w=>{setWorking(w);setWorkingLoaded(true);setWorkingError('');},e=>{setWorkingError(e.message);setWorkingLoaded(false);}),[]);
   const [isSaving, setIsSaving] = useState(false);
   const [isScraping, setIsScraping] = useState(false);
   const [scrapeLog, setScrapeLog] = useState<string[]>([]);
   const [lastScrapeTime, setLastScrapeTime] = useState<Date | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'manual' | 'scrape'>('manual');
+  const [activeSubTab, setActiveSubTab] = useState<'manual' | 'scrape' | 'history'>('manual');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savedData, setSavedData] = useState<Record<string, any>>({});
   const [scrapeResults, setScrapeResults] = useState<Record<string, ScrapeResult>>({});
@@ -466,8 +477,12 @@ export default function AdminRegionalPrices() {
   }, []);
 
   const entries = REGIONAL_COUNTRIES.map(c => {
-    const base = makeDraft(c, savedData[c.id], slGovPrices);
-    return { ...c, base, draft: drafts[c.id] ?? base, isDirty: !!drafts[c.id] };
+    const stage = working.entries[c.id];
+    const merged = stage ? {...savedData[c.id],...stage.record} : savedData[c.id];
+    const base = makeDraft(c, merged, slGovPrices);
+    base.revision = revision(savedData[c.id]);
+    base.stageRevision = JSON.stringify(stage ?? null);
+    return { ...c, base, draft: drafts[c.id] ?? base, isDirty: !!drafts[c.id], staged: !!stage };
   });
   type Entry = typeof entries[number];
 
@@ -485,35 +500,39 @@ export default function AdminRegionalPrices() {
   }
 
   async function save(rows: Entry[]) {
-    if (!loaded || !rows.length || isSaving) return;
+    if (!loaded || !workingLoaded || !rows.length || isSaving) return;
     setIsSaving(true);
     try {
-      const changes = rows.map(row => {
-        if (row.isSierraLeone && fuels.some(f => !slGovPrices?.[f] || row.base.local[f] !== row.draft.local[f]))
-          throw Error('Check Price Trends and reopen Sierra Leone before saving.');
-        try {
-          return { row, ref: doc(db, 'regional_fuel_prices', row.id), data: priceRecord(row, row.draft) };
-        } catch (error) {
-          throw Error(row.name + ' • ' + (error as Error).message);
-        }
-      });
-      await runTransaction(db, async tx => {
-        const snapshots = await Promise.all(changes.map(change => tx.get(change.ref)));
-        changes.forEach(({ row, ref, data }, i) => {
-          const current = snapshots[i].data();
-          if (revision(current) !== row.draft.revision || (row.draft.review && current?.manualLocked))
-            throw Error(row.name + ' changed. Cancel and review the latest entry.');
-          tx.set(ref, { ...data, updatedAt: serverTimestamp() },
-            { mergeFields: [...Object.keys(data), 'updatedAt'] });
-        });
-      });
-      discard(rows.map(row => row.id));
-      toast.success('Regional prices saved');
-    } catch (error) {
-      toast.error((error as Error).message);
-    } finally {
-      setIsSaving(false);
-    }
+      const changes: Record<string,StagedPrice> = {};
+      for (const row of rows) {
+        if (row.draft.stageRevision !== row.base.stageRevision) throw Error(row.name+' draft changed in another session. Cancel and review the latest draft.');
+        if (row.isSierraLeone && fuels.some(f=>!slGovPrices?.[f] || row.base.local[f]!==row.draft.local[f])) throw Error('Check Price Trends and reopen Sierra Leone before saving.');
+        if (row.draft.review && row.base.locked) throw Error(row.name+' is locked against scraping.');
+        changes[row.id] = {record:priceRecord(row,row.draft),baseRevision:row.draft.revision,official:row.isSierraLeone?{petrol:Number(row.draft.local.petrol),diesel:Number(row.draft.local.diesel),kerosene:Number(row.draft.local.kerosene)}:null};
+      }
+      setWorking(await saveStaged(working.version,changes));
+      discard(rows.map(row=>row.id));
+      toast.success('Drafts saved. Public prices are unchanged until Publish Prices.');
+    } catch(e) { toast.error((e as Error).message); }
+    finally { setIsSaving(false); }
+  }
+
+  async function publishAll() {
+    if (isSaving||!workingLoaded||!loaded||Object.keys(drafts).length) return;
+    setIsSaving(true);
+    try {
+      setWorking(await publishRegional(working.version,publishTitle,publishDate,publishNotes));
+      setPublishOpen(false);setPublishNotes('');
+      toast.success('Regional prices published — complete historical snapshot created.');
+    } catch(e) {toast.error((e as Error).message);}
+    finally{setIsSaving(false);}
+  }
+
+  async function removeStaged(id:string) {
+    if(isSaving||!workingLoaded)return;
+    setIsSaving(true);
+    try{setWorking(await discardStaged(working.version,id));discard([id]);toast.success('Saved draft discarded.');}
+    catch(e){toast.error((e as Error).message);}finally{setIsSaving(false);}
   }
 
   function review(entry: Entry, result: ScrapeResult) {
@@ -639,6 +658,7 @@ export default function AdminRegionalPrices() {
   };
 
   const dirtyCount = entries.filter(e => e.isDirty && !e.draft.review).length;
+  const stagedCount = Object.keys(working.entries).length;
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -656,7 +676,7 @@ export default function AdminRegionalPrices() {
       </div>
 
       {/* Sub-tab switcher */}
-      <div className="flex bg-gray-100 rounded-xl p-1 gap-1 w-fit mb-6">
+      <div className="flex flex-wrap bg-gray-100 rounded-xl p-1 gap-1 w-fit mb-6">
         <button
           onClick={() => setActiveSubTab('manual')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
@@ -673,28 +693,43 @@ export default function AdminRegionalPrices() {
         >
           <Zap className="w-4 h-4" /> Auto Scrape
         </button>
+        <button onClick={()=>setActiveSubTab('history')} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeSubTab==='history'?'bg-white shadow-sm text-primary':'text-gray-500 hover:text-gray-700'}`}><History className="w-4 h-4"/> Price History</button>
       </div>
 
+      {workingError&&<p className="rounded-xl bg-amber-50 p-3 mb-4 text-sm text-amber-800">Draft service unavailable: {workingError}. Public prices are unchanged.</p>}
+      {activeSubTab==='history'&&<RegionalPriceHistory latestId={working.latestId}/>}
       {/* ── Option A: Manual Entry ── */}
       {activeSubTab === 'manual' && (
         <div>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
             <div className="flex items-center gap-2 text-sm text-gray-500">
+              {stagedCount>0&&<span className="text-xs text-emerald-700 font-semibold">{stagedCount} saved draft(s)</span>}
               {dirtyCount > 0 && (
                 <span className="bg-amber-100 text-amber-700 px-2.5 py-1 rounded-full text-xs font-bold">
                   {dirtyCount} unsaved change{dirtyCount > 1 ? 's' : ''}
                 </span>
               )}
             </div>
+            <div className="flex flex-wrap gap-2">
             <button
               onClick={() => save(entries.filter(e => e.isDirty && !e.draft.review))}
-              disabled={isSaving || dirtyCount === 0}
+              disabled={isSaving || !workingLoaded || dirtyCount === 0}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white text-sm font-bold rounded-xl hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors w-full sm:w-auto"
             >
               {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              Save Manual Changes
+              Save Changes
             </button>
+            <button disabled={isSaving||!workingLoaded||!loaded||!slGovPrices||Object.keys(drafts).length>0} onClick={()=>setPublishOpen(v=>!v)} className="flex items-center justify-center gap-2 px-4 py-2 bg-primary text-white text-sm font-bold rounded-xl disabled:opacity-50"><Send className="w-4 h-4"/> Publish Prices</button>
+            </div>
           </div>
+          <p className="mb-3 text-xs text-gray-500">Save changes or approve scraped prices as drafts, then publish all {REGIONAL_COUNTRIES.length} countries together. Save or cancel all open edits before publishing.</p>
+          {publishOpen&&<fieldset disabled={isSaving} className="mb-4 bg-white border rounded-2xl p-4 space-y-3 text-sm">
+            <h3 className="font-bold">Publish Regional Fuel Prices</h3>
+            <p className="text-xs text-gray-500">{REGIONAL_COUNTRIES.length} countries · {stagedCount} changed · all countries included in history. Missing prices remain N/A; legacy reference data is labelled.</p>
+            <div className="grid gap-2 sm:grid-cols-2"><label>Publication title<input className="block w-full rounded border p-2" maxLength={160} value={publishTitle} onChange={e=>setPublishTitle(e.target.value)}/></label><label>Publication date<input type="date" max={today()} className="block w-full rounded border p-2" value={publishDate} onChange={e=>setPublishDate(e.target.value)}/></label></div>
+            <label className="block">Public publication notes (optional)<textarea maxLength={2000} className="block w-full rounded border p-2" value={publishNotes} onChange={e=>setPublishNotes(e.target.value)}/></label>
+            <div className="flex gap-2"><button onClick={()=>setPublishOpen(false)} className="rounded-xl border px-3 py-2">Cancel</button><button disabled={isSaving||!workingLoaded||!loaded||!!Object.keys(drafts).length||!publishTitle.trim()||!publishDate} onClick={publishAll} className="rounded-xl bg-primary text-white px-4 py-2 font-bold disabled:opacity-50">Publish All Regional Prices</button></div>
+          </fieldset>}
 
           {/* World Average Prices Card */}
           <div className="bg-white rounded-2xl border border-blue-200 shadow-sm overflow-hidden mb-4">
@@ -804,7 +839,7 @@ export default function AdminRegionalPrices() {
           <div className="space-y-3">
             {entries.map(entry => {
               const isEditing = editingId === entry.id;
-              const saved = savedData[entry.id];
+              const saved = working.entries[entry.id]?.record ?? savedData[entry.id];
               const d = entry.draft;
               const manual = d.mode === 'usd' && (!!saved || entry.isDirty || isEditing);
               const rate = manual && (entry.isDirty || isEditing) ? impliedRate(d) : Number(d.rate);
@@ -827,6 +862,8 @@ export default function AdminRegionalPrices() {
                           {entry.isSierraLeone && (
                             <span className="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">{slGovPrices ? 'LIVE DATA' : 'WAITING FOR DATA'}</span>
                           )}
+                          {entry.staged&&working.entries[entry.id].baseRevision!==revision(savedData[entry.id])&&<span className="text-xs text-amber-800">Public data changed — review draft</span>}
+                          {entry.staged&&!entry.isDirty&&<span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full">DRAFT SAVED</span>}
                           {entry.isDirty && (
                             <span className="text-[10px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full whitespace-nowrap">UNSAVED</span>
                           )}
@@ -836,14 +873,15 @@ export default function AdminRegionalPrices() {
                       </div>
                     </div>
                     <div className="flex items-center self-end sm:self-auto gap-2">
-                      {saved && !isEditing && !entry.isDirty && (
+                      {entry.staged&&!isEditing&&!entry.isDirty&&<button disabled={isSaving||!workingLoaded} onClick={()=>removeStaged(entry.id)} className="text-xs text-gray-500 underline">Discard draft</button>}
+                      {saved && !entry.staged && !isEditing && !entry.isDirty && (
                         <span className="text-xs text-gray-400 flex items-center gap-1">
                           <CheckCircle className="w-3 h-3 text-emerald-500" />
                           Saved
                         </span>
                       )}
                       <button
-                        disabled={isSaving || !loaded || (entry.isSierraLeone && !slGovPrices)}
+                        disabled={isSaving || !loaded || !workingLoaded || (entry.isSierraLeone && !slGovPrices)}
                         onClick={() => isEditing ? discard([entry.id]) : setEditingId(entry.id)}
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-gray-600 hover:bg-gray-100 border border-gray-200 transition-colors"
                       >
@@ -856,7 +894,7 @@ export default function AdminRegionalPrices() {
                           disabled={isSaving || !entry.isDirty}
                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-primary text-white hover:bg-emerald-600 disabled:opacity-50 transition-colors"
                         >
-                          <Save className="w-3.5 h-3.5" /> {d.review ? "Approve & save" : "Save"}
+                          <Save className="w-3.5 h-3.5" /> {d.review ? "Approve & save draft" : "Save Draft"}
                         </button>
                       )}
                     </div>
@@ -954,7 +992,7 @@ export default function AdminRegionalPrices() {
               <p className="text-blue-700">
                 Searches <strong>GlobalPetrolPrices.com</strong> and government fuel authority pages
                 for each country using a CORS proxy chain. Sierra Leone always reads from the live
-                Firebase database. Review the results in Manual Entry before saving. Missing prices stay unchanged.
+                Firebase database. Review the results in Manual Entry and save drafts before the general publication. Missing prices stay unchanged.
               </p>
             </div>
           </div>
@@ -1080,7 +1118,7 @@ export default function AdminRegionalPrices() {
 
                       <div className="flex flex-wrap items-center gap-3">
                         {entry && (result.petrol || result.diesel || result.kerosene) && (
-                          <button disabled={entry.isDirty || entry.base.locked || !loaded || isSaving}
+                          <button disabled={entry.isDirty || entry.base.locked || !loaded || !workingLoaded || isSaving}
                             onClick={() => review(entry,result)} className="rounded border p-2 text-xs disabled:opacity-50">
                             {entry.base.locked ? 'Locked' : entry.isDirty ? 'Draft open' : 'Review'}
                           </button>

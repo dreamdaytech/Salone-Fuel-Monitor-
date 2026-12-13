@@ -27,5 +27,8 @@ jobs:
       - name: TypeScript check
         run: npm run lint
 
+      - name: Regional price regression tests
+        run: node --import tsx --test scripts/test-regional-prices.ts scripts/test-regional-publication.ts
+
       - name: Production build
         run: npm run build

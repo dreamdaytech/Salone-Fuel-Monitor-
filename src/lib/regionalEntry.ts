@@ -12,6 +12,7 @@ export type PriceDraft = {
   date: string;
   revision: string;
   review?: boolean;
+  stageRevision?: string;
 };
 
 export function revision(saved: any) {
